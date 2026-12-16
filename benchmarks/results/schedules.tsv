@@ -1,0 +1,13 @@
+family	entries	deadlock	no_cycle	states	extra_fixed_deadlock	extra_fixed_no_cycle
+exitedOwner	1	0	1	5	0	0
+forwarded	84	63	21	763	0	0
+guard	37	21	16	3553	25	49
+joinWindow	632	333	299	6172	0	0
+nested	126	69	57	1763	0	0
+partialRing	27	2	25	39659	0	0
+random	128	43	85	49185	0	0
+reentry	2	1	1	8	0	0
+ring	81	2	79	168319	0	0
+serialized	98	25	73	1351	0	0
+siblings	98	30	68	3774	0	0
+total	1314	589	725	274552	25	49

@@ -4,6 +4,7 @@ import pascal.taie.analysis.graph.cfg.CFG;
 import pascal.taie.analysis.graph.cfg.CFGEdge;
 import pascal.taie.ir.stmt.Goto;
 import pascal.taie.ir.stmt.If;
+import pascal.taie.ir.stmt.Return;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.util.graph.Dominators;
 
@@ -47,24 +48,26 @@ final class LoopEntries {
         Set<Stmt> loop = naturalLoop(head, tails);
         var bottomTests = tails.stream().filter(tail -> tail instanceof If
                 && !(fallThrough(tail) instanceof Goto)
-                && !loop.contains(fallThrough(tail))).toList();
+                && !loop.contains(fallThrough(tail))
+                && !endsInEarlyReturn(tail, loop)).toList();
         if (bottomTests.size() > 1) {
             // A short-circuit condition and two nested do-loops can compile
             // to the same pair of branches back to one header.
             throw new UnsupportedOperationException("ambiguous loop latches at IR " + head.getIndex());
         }
         if (!bottomTests.isEmpty()) {
+            var tests = bottomEdges(head, loop, tails, bottomTests.get(0));
             // Also count the first entry, including paths that take a break.
             for (var edge : cfg.getInEdgesOf(head)) {
-                if (!dom.dominates(head, edge.source()) || bottomTests.contains(edge.source())) {
+                if (!dom.dominates(head, edge.source()) || tests.contains(edge.source())) {
                     counts.merge(edge, 1, Integer::sum);
                 }
             }
             // A do-loop can start with a while-loop at the very same header.
-            tails = tails.stream().filter(t -> !bottomTests.contains(t)).toList();
+            tails = tails.stream().filter(t -> !tests.contains(t)).toList();
             if (tails.isEmpty()) return;
         }
-        Stmt body = topTestBody(head, bottomTests.isEmpty() ? loop : naturalLoop(head, tails));
+        Stmt body = topTestBody(head, tails, bottomTests.isEmpty() ? loop : naturalLoop(head, tails));
         if (body == head && !bottomTests.isEmpty()) {
             throw new UnsupportedOperationException("ambiguous loop latches at IR " + head.getIndex());
         }
@@ -77,6 +80,41 @@ final class LoopEntries {
         }
     }
 
+    private boolean endsInEarlyReturn(Stmt tail, Set<Stmt> loop) {
+        // while (condition) { ...; if (done) return; } has a conditional
+        // back edge with a dedicated return on fall-through. The leading
+        // guard exits elsewhere, bypassing that early return. A common
+        // exit of a short-circuit bottom test would not be dominated by tail.
+        var seen = new HashSet<Stmt>();
+        Stmt after = fallThrough(tail);
+        while (after != null && !loop.contains(after) && seen.add(after) && dom.dominates(tail, after)) {
+            if (after instanceof Return) {
+                return loop.stream().anyMatch(n -> n instanceof If test && !loop.contains(test.getTarget())
+                        && !dom.dominates(tail, test.getTarget()));
+            }
+            if (after instanceof If) break;
+            after = fallThrough(after);
+        }
+        return false;
+    }
+
+    private List<Stmt> bottomEdges(Stmt head, Set<Stmt> loop, List<Stmt> tails, Stmt latch) {
+        var tests = tails.stream().filter(If.class::isInstance).toList();
+        if (tests.size() == 1) return tests;
+        // A && (B || C) can have several conditional back edges. A single
+        // dominating failure test bypasses *all* alternatives, to the same
+        // exit as the last test. Without it, A || B may also be a pair of
+        // nested do-loops with a common header. Do not choose by source line.
+        Stmt exit = fallThrough(latch);
+        boolean commonGuard = loop.stream().anyMatch(n -> n instanceof If test
+                && test.getTarget() == exit && tests.stream().allMatch(t -> dom.dominates(n, t))
+                && cfg.getPredsOf(exit).stream().noneMatch(p -> p instanceof Goto && dom.dominates(n, p)));
+        if (!commonGuard || tests.size() != tails.size()) {
+            throw new UnsupportedOperationException("ambiguous loop latches at IR " + head.getIndex());
+        }
+        return tests;
+    }
+
     private Set<Stmt> naturalLoop(Stmt head, List<Stmt> tails) {
         var loop = new HashSet<Stmt>();
         loop.add(head);
@@ -85,7 +123,6 @@ final class LoopEntries {
             var node = pending.remove();
             if (loop.add(node)) pending.addAll(cfg.getPredsOf(node));
         }
-
         return loop;
     }
 
@@ -96,47 +133,69 @@ final class LoopEntries {
                 .findFirst().map(CFGEdge::target).orElse(null);
     }
 
-    private Stmt topTestBody(Stmt head, Set<Stmt> loop) {
-        // javac emits a forward jump out on a failed while/for condition.
-        // Skip its computations and any short-circuit tests to the same exit.
-        // An unconditional loop has no such test and starts at its header.
-        Stmt exit = null;
-        int testLine = -1;
-        Stmt body = head;
+    private Stmt topTestBody(Stmt head, List<Stmt> tails, Set<Stmt> loop) {
+        // Follow javac's test until its first direct jump out. Ternary
+        // expressions can contain a forward transfer to a common comparison.
         Stmt curr = head;
-        Set<Stmt> visited = new HashSet<>();
-        while (loop.contains(curr) && visited.add(curr) && !(curr instanceof Goto)) {
-            Stmt next = fallThrough(curr);
-            if (curr instanceof If branch) {
-                if (!loop.contains(branch.getTarget())) {
-                    if (exit != null && exit != branch.getTarget()) break;
-                    // The first disjunct of a source-level "if (a || b) break"
-                    // may jump directly to the loop exit from a new source line.
-                    if (exit != null && testLine != curr.getLineNumber() && next instanceof If
-                            && fallThrough(next) instanceof Goto jump && jump.getTarget() == exit) break;
-                    exit = branch.getTarget();
-                    testLine = branch.getLineNumber();
-                    body = next;
-                } else if (exit != null && !shortCircuitsToBody(branch, exit)) {
-                    break;
-                }
+        var visited = new HashSet<Stmt>();
+        while (loop.contains(curr) && visited.add(curr)) {
+            if (curr instanceof If branch && !loop.contains(branch.getTarget())) {
+                return successBoundary(loop, tails, branch.getTarget());
             }
-            curr = next;
+            if (curr instanceof Goto jump) {
+                if (dom.dominates(jump.getTarget(), curr)) break;
+                curr = jump.getTarget();
+            } else {
+                curr = fallThrough(curr);
+            }
+        }
+        // No conditional exit test: count entering the header itself.
+        return head;
+    }
+
+    private Stmt successBoundary(Set<Stmt> loop, List<Stmt> tails, Stmt exit) {
+        // Every latch passes through the body but need not pass through
+        // each short-circuit test. Among successful edges to candidate body
+        // entries choose the last common dominator of all the back edges.
+        Set<Stmt> breaks = possibleBreaks(loop, exit);
+        Stmt body = null;
+        for (Stmt pred : cfg.getPredsOf(exit)) {
+            if (!(pred instanceof If branch) || branch.getTarget() != exit
+                    || !loop.contains(pred) || breaks.contains(pred)) continue;
+            Stmt next = fallThrough(pred);
+            if (!loop.contains(next) || !tails.stream().allMatch(t -> dom.dominates(next, t))) continue;
+            if (body == null || dom.dominates(body, next)) body = next;
+        }
+        if (body == null) {
+            throw new UnsupportedOperationException("ambiguous test and break before IR " + exit.getIndex());
         }
         return body;
     }
 
-    // In A && (B || C), B can jump past C directly into the body. C's
-    // false edge in the IR falls through to that same point, while its
-    // true edge exits the loop. Only those two successful edges earn ITER.
-    private boolean shortCircuitsToBody(If branch, Stmt exit) {
-        for (var edge : cfg.getInEdgesOf(branch.getTarget())) {
-            if (edge.getKind() == CFGEdge.Kind.IF_FALSE && edge.source() instanceof If last
-                    && last.getTarget() == exit && dom.dominates(branch, last)) {
-                return true;
+    private Set<Stmt> possibleBreaks(Set<Stmt> loop, Stmt exit) {
+        // Disjuncts of an explicit break can jump straight to the loop's
+        // exit. Start at the condition leading to the explicit goto: javac
+        // may put the break itself on a different line from its condition.
+        // Exclude the rest of the test region on the condition's line. If
+        // javac attributed the guard and break to one line (or no debug
+        // info exists), we may have no unambiguous entry and must stop.
+        Set<Stmt> found = new HashSet<>();
+        var work = new ArrayDeque<Stmt>();
+        for (Stmt pred : cfg.getPredsOf(exit)) {
+            if (pred instanceof Goto) work.add(pred);
+        }
+        while (!work.isEmpty()) {
+            var here = work.remove();
+            if (!found.add(here)) continue;
+            for (var pred : cfg.getPredsOf(here)) {
+                if (loop.contains(pred) && !dom.dominates(here, pred)
+                        && (here instanceof Goto || pred.getLineNumber() <= 0 || here.getLineNumber() <= 0
+                            || pred.getLineNumber() == here.getLineNumber())) {
+                    work.add(pred);
+                }
             }
         }
-        return false;
+        return found;
     }
 
     // Every cycle must pass an ITER. Otherwise a finite expansion budget

@@ -1,0 +1,53 @@
+origin	method	input	cycle	threads
+JD	classic	*	2	C1 C2 / +1 +2 -2 -1 / +2 +1 -1 -2
+JD	chord	*	2	C1 C2 / +1 +2 -2 -1 / +2 +1 -1 -2
+JD	arrayJoin	*	2	C1 +1 J1 -1 / +1 -1
+JD	arrayLoop	*	2	C1 C2 / +2 +1 -1 -2 / +1 +2 -2 -1
+JD	network	1	2	C1 +2 +0 -0 -2 / +0 +2 -2 -0
+JD	threeForks	*	3	C1 C2 C3 / +2 +0 -0 -2 / +0 +1 -1 -0 / +1 +2 -2 -1
+JD	startInside	*	0	+1 +2 C1 -2 -1 / +2 +1 -1 -2
+JD	lockJoin	*	2	+1 C1 J1 -1 / +1 -1
+JD	classLock	*	2	C1 +1 +0 +2 -2 -0 -1 / +0 +1 -1 -0
+JD	guard	*	0	C1 C2 / +0 +1 +2 -2 -1 -0 / +0 +2 +1 -1 -2 -0
+JD	serial	*	0	C1 J1 C2 / +1 +2 -2 -1 / +2 +1 -1 -2
+JD	phases	3	3	C1 C2 C3 / +1 +2 -2 -1 +2 +3 -3 -2 +3 +1 -1 -3 / +1 +2 -2 -1 +2 +3 -3 -2 +3 +1 -1 -3 / +1 +2 -2 -1 +2 +3 -3 -2 +3 +1 -1 -3
+JPF	sixForks	*	6	C1 C2 C3 C4 C5 C6 / +0 +1 -1 -0 / +1 +2 -2 -1 / +2 +3 -3 -2 / +3 +4 -4 -3 / +4 +5 -5 -4 / +5 +0 -0 -5
+JPF	twoWaiters	*	0	C1 C2 J1 J2 / . / J1
+JPF	joinTwice	*	0	C1 J1 J1 / .
+JCSTRESS	hierarchy	*	0	C1 C2 C3 / +0 +1 -1 -0 / +1 +2 -2 -1 / +0 +2 -2 -0
+VARIANT	network	2	3	C1 C2 +2 +0 -0 -2 / +0 +3 -3 -0 / +3 +2 -2 -3
+VARIANT	openNetwork	1	0	C1 +2 +1 -1 -2 / +0 +2 -2 -0
+VARIANT	openNetwork	2	0	C1 C2 +2 +1 -1 -2 / +0 +3 -3 -0 / +3 +2 -2 -3
+VARIANT	phases	2	0	C1 C2 / +1 +2 -2 -1 +2 +3 -3 -2 +3 +1 -1 -3 / +1 +2 -2 -1 +2 +3 -3 -2 +3 +1 -1 -3
+VARIANT	adjacent	0	2	+3 C1 C2 -3 / +2 +1 -1 -2 / +1 +2 -2 -1
+VARIANT	adjacent	1	2	+3 C1 C2 -3 / +1 +2 -2 -1 / +2 +1 -1 -2
+VARIANT	adjacent	2	0	+3 C1 C2 -3 / +1 +2 -2 -1 / +1 +2 -2 -1
+CERT	directional	*	2	C1 C2 / +7 +11 -11 -7 / +11 +7 -7 -11
+CERT	sorted	*	0	C1 C2 / +7 +11 -11 -7 / +7 +11 -11 -7
+CERT	oneLock	*	0	C1 C2 / +100 -100 / +100 -100
+CERT	reverseScan	*	2	C1 C2 / +0 +1 +2 -2 -1 -0 / +2 +1 +0 -0 -1 -2
+CERT	sameScan	*	0	C1 C2 / +0 +1 +2 -2 -1 -0 / +0 +1 +2 -2 -1 -0
+LOCAL	afterUnlock	*	0	+100 C1 -100 J1 / +100 -100
+LOCAL	missingSeat	*	0	C1 C2 C3 C4 C5 / +0 +1 -1 -0 / +1 +2 -2 -1 / +3 +4 -4 -3 / +4 +5 -5 -4 / +5 +0 -0 -5
+LOCAL	relay	0	0	+100 C1 C2 C3 -100 J3 / +100 -100 / J1 / J2
+LOCAL	relay	1	4	+100 C1 C2 C3 J3 -100 / +100 -100 / J1 / J2
+LOCAL	switched	42	2	C1 C2 / +0 +1 -1 -0 / +1 +0 -0 -1
+LOCAL	switched	0	0	C1 C2 / +0 -0 +1 -1 / +1 -1 +0 -0
+LOCAL	incompatible	42	0	C1 C2 / +0 +1 -1 -0 / +1 -1 +0 -0
+LOCAL	incompatible	0	0	C1 C2 / +0 -0 +1 -1 / +1 +0 -0 -1
+LOCAL	stripes	0	0	C1 C2 / +0 +4 -4 -0 / +7 +3 -3 -7
+LOCAL	neighbors	0	0	C1 C2 / +0 +4 -4 -0 / +1 +5 -5 -1
+LOCAL	stripes	1	0	C1 C2 / +1 +5 -5 -1 / +7 +3 -3 -7
+LOCAL	neighbors	1	0	C1 C2 / +1 +5 -5 -1 / +2 +6 -6 -2
+LOCAL	stripes	2	0	C1 C2 / +2 +6 -6 -2 / +7 +3 -3 -7
+LOCAL	neighbors	2	0	C1 C2 / +2 +6 -6 -2 / +3 +7 -7 -3
+LOCAL	stripes	3	2	C1 C2 / +3 +7 -7 -3 / +7 +3 -3 -7
+LOCAL	neighbors	3	0	C1 C2 / +3 +7 -7 -3 / +4 +0 -0 -4
+LOCAL	stripes	4	0	C1 C2 / +4 +0 -0 -4 / +7 +3 -3 -7
+LOCAL	neighbors	4	0	C1 C2 / +4 +0 -0 -4 / +5 +1 -1 -5
+LOCAL	stripes	5	0	C1 C2 / +5 +1 -1 -5 / +7 +3 -3 -7
+LOCAL	neighbors	5	0	C1 C2 / +5 +1 -1 -5 / +6 +2 -2 -6
+LOCAL	stripes	6	0	C1 C2 / +6 +2 -2 -6 / +7 +3 -3 -7
+LOCAL	neighbors	6	0	C1 C2 / +6 +2 -2 -6 / +7 +3 -3 -7
+LOCAL	stripes	7	0	C1 C2 / +7 +3 -3 -7 / +7 +3 -3 -7
+LOCAL	neighbors	7	0	C1 C2 / +7 +3 -3 -7 / +0 +4 -4 -0

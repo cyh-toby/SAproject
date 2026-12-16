@@ -78,6 +78,19 @@ $classes = 'analyzer\build\classes\java\subjects'
 
 普通计算使用 Java 32 位整数语义，包括溢出、移位和有符号除余。循环按字节码中能恢复的自然循环计数。编译器完全消除的源代码循环无法从类文件还原，检测到的歧义或不可约控制流按未支持处理。当前保守处理字段与数组访问、异常处理器、类初始化、动态派发和原生 Java 并发 API。模型没有超时等待、中断或线程结束时的隐式解锁。
 
+## 基准与验证
+
+[基准说明](benchmarks/README.md)和[实测结果](benchmarks/RESULTS.md)区分上游 Java 程序、按同步协议重写的 `Sync` 模型和自建用例。以下任务分别检查调度与循环预算。
+
+```powershell
+.\gradlew.bat :analyzer:benchmark
+.\gradlew.bat :analyzer:loopBenchmark -PloopMode=none
+```
+
+调度任务用独立交错搜索检查公开模式、对照组和生成程序。循环任务用 JVM 记录对照固定输入与符号展开的事件轨迹，改用 `-PloopMode=all` 可逐点求解。数据写入 `analyzer/build/benchmarks/`。
+
+若预算按源码入体次数定义，建议用 [MarkLoops](benchmarks/README.md#有源码时如何消除歧义) 从完整源码另行编译。它可以区分共享回边的嵌套循环，也能保留必定 `break` 的首次入体。默认的纯字节码分析仍有不可恢复的边界。
+
 ## 代码组织
 
 | 位置 | 职责 |

@@ -2,6 +2,8 @@
 *.java text eol=lf
 *.kts text eol=lf
 *.md text eol=lf
+benchmarks/**/*.tsv text eol=lf
+benchmarks/*.py text eol=lf
 gradlew text eol=lf
 *.bat text eol=crlf
 

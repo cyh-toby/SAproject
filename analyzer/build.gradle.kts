@@ -55,7 +55,11 @@ val subjectClasses = tasks.named<JavaCompile>(subjects.compileJavaTaskName).flat
     it.destinationDirectory
 }
 
-tasks.test {
+tasks.processTestResources {
+    from(rootProject.file("benchmarks/catalog.tsv")) { into("benchmarks") }
+}
+
+tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     inputs.dir(subjectClasses)
     inputs.dir(nativeDir)
@@ -63,9 +67,49 @@ tasks.test {
     systemProperty("java.library.path", nativeDir.absolutePath)
 }
 
+// The ordinary test task runs all named cases and a small generated sample.
+tasks.register<Test>("benchmark") {
+    group = "verification"
+    description = "Compare published patterns and generated schedules with an exhaustive oracle."
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform { includeTags("benchmark") }
+    val results = layout.buildDirectory.dir("benchmarks/schedules")
+    outputs.dir(results)
+    outputs.upToDateWhen { false }
+    systemProperty("deadlock.bench.full", "true")
+    systemProperty("deadlock.bench.output", results.get().asFile.absolutePath)
+    systemProperty("deadlock.bench.extra", providers.gradleProperty("benchExtra").getOrElse("128"))
+    systemProperty("deadlock.bench.seed", providers.gradleProperty("benchSeed").getOrElse("0x5a17"))
+    shouldRunAfter(tasks.test)
+}
+
 tasks.withType<JavaExec>().configureEach {
     workingDir(rootProject.projectDir)
     systemProperty("java.library.path", nativeDir.absolutePath)
+}
+
+val loopBench = sourceSets.create("loopBench") {
+    java.setSrcDirs(listOf(rootProject.file("benchmarks/loops")))
+    compileClasspath += sourceSets.main.get().output + taieJar
+    runtimeClasspath += sourceSets.main.get().output + taieJar
+}
+
+dependencies {
+    testImplementation(loopBench.output)
+}
+
+tasks.register<JavaExec>("loopBenchmark") {
+    group = "verification"
+    description = "Check bounded loop traces against instrumented JVM execution."
+    classpath = loopBench.runtimeClasspath
+    mainClass.set("LoopBenchmark")
+    val mode = providers.gradleProperty("loopMode").getOrElse("default")
+    val source = if (providers.gradleProperty("markLoops").getOrElse("false").toBooleanStrict()) "marked" else "raw"
+    require(mode in listOf("none", "default", "all"))
+    val results = layout.buildDirectory.dir("benchmarks/loops-$source-$mode")
+    args(mode, results.get().asFile.absolutePath, source)
+    maxHeapSize = "512m"
 }
 
 tasks.register<JavaExec>("demo") {

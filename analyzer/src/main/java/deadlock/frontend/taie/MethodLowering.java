@@ -33,11 +33,13 @@ import pascal.taie.language.type.VoidType;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.ToIntFunction;
 
 /** A single method, with frame-local slots and explicit control-flow successors. */
 final class MethodLowering {
+    private static final String LOOP_MARKER = "<deadlock.markers.LoopBody: void enter()>";
     private final CFG<Stmt> cfg;
-    private final LoopEntries loops;
+    private final ToIntFunction<CFGEdge<Stmt>> inferredEntries;
     private final int[] pc;
 
     static Method lower(JMethod method) {
@@ -72,13 +74,18 @@ final class MethodLowering {
 
     private MethodLowering(CFG<Stmt> cfg) {
         this.cfg = cfg;
-        loops = new LoopEntries(cfg);
+        // MarkLoops compiles an explicit ITER at every source body, including
+        // bodies without a back edge. Never count both the marker and its edge.
+        boolean marked = cfg.getIR().invokes(false).anyMatch(i -> i.isStatic()
+                && LOOP_MARKER.equals(i.getMethodRef().toString())
+                && classify(i.getMethodRef().resolveNullable()) == Op.ITER);
+        inferredEntries = marked ? edge -> 0 : new LoopEntries(cfg)::count;
         pc = new int[cfg.getIR().getStmts().size()];
         int offset = 0;
         for (var stmt : cfg.getIR()) {
             // Prepend markers at a body entry. Nested loops may share the
             // same first statement, so a given edge can enter several bodies.
-            offset += cfg.getInEdgesOf(stmt).stream().mapToInt(loops::count).max().orElse(0);
+            offset += cfg.getInEdgesOf(stmt).stream().mapToInt(inferredEntries).max().orElse(0);
             pc[stmt.getIndex()] = offset++;
         }
     }
@@ -99,7 +106,7 @@ final class MethodLowering {
         int next = -1, jump = -1;
         for (var edge : cfg.getOutEdgesOf(stmt)) {
             if (cfg.isExit(edge.target())) continue;
-            int target = pc[edge.target().getIndex()] - loops.count(edge);
+            int target = pc[edge.target().getIndex()] - inferredEntries.applyAsInt(edge);
             if (edge.getKind() == CFGEdge.Kind.IF_TRUE) jump = target;
             else next = target;
         }
@@ -189,10 +196,11 @@ final class MethodLowering {
         if (!method.isNative()) return Op.CALL;
         var owner = method.getDeclaringClass();
         var name = owner.getName();
-        if (!(name.equals("Sync") || name.endsWith(".Sync"))
-                || owner.getClinit() != null || Modifier.hasSynchronized(method.getModifiers())) {
+        if (owner.getClinit() != null || Modifier.hasSynchronized(method.getModifiers())) {
             return Op.UNSUPPORTED;
         }
+        if (LOOP_MARKER.equals(method.getSignature())) return Op.ITER;
+        if (!(name.equals("Sync") || name.endsWith(".Sync"))) return Op.UNSUPPORTED;
         String signature = method.getSubsignature().toString();
         if (signature.equals("int thread_create(" + name + "$Target,int)")) return Op.CREATE;
         return switch (signature) {

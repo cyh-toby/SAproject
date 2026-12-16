@@ -56,7 +56,7 @@ public final class TaiEFrontend {
                     StringReps.getClassNameOf(signature));
             var loaded = new HashMap<String, JMethod>();
             for (var owner : World.get().getClassHierarchy().applicationClasses().toList()) {
-                for (var method : EntryLoops.withPreheader(owner).getDeclaredMethods()) {
+                for (var method : BytecodePreparation.prepare(owner).getDeclaredMethods()) {
                     loaded.put(method.getSignature(), method);
                 }
             }
