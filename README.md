@@ -6,7 +6,7 @@
 
 ## 快速验证
 
-安装 JDK 17，在仓库根目录运行以下命令。首次构建需要下载 Gradle 和 Maven 依赖。
+使用 x64 或 ARM64 的 JDK 17，在仓库根目录运行以下命令。首次构建需要下载 Gradle、Gradle 插件和 Maven 依赖。
 
 ```powershell
 .\gradlew.bat check demo
@@ -53,7 +53,7 @@ Linux 和 macOS 使用 `./gradlew check demo`。根目录脚本复用课程版 G
 |---|---|
 | `model` | 定义 `Bounds`、`SourceSite`、方法控制流、`ThreadInstance`、`EventGraph`、`Witness`。只使用 Java 类型 |
 | `frontend.taie` | 由 `TaiEFrontend` 管理 World，读取 IR、CFG 和源码位置。按完整签名识别原语，将调用实参、返回句柄和方法引用转成模型对象 |
-| `expand` | `BoundedExpander` 展开调用、循环和潜在线程实例，记录 `ITER`、`CUT` 和覆盖缺口 |
+| `expand` | `SyncSlice` 检查影响同步的值和分支，`BoundedExpander` 展开调用、循环和潜在线程实例，记录 `ITER`、`CUT` 和覆盖缺口 |
 | `symbolic` | `EventGraphBuilder` 在各线程内传播符号环境，用 Guard 和 ITE 合并分支，保留锁与句柄的来源 |
 | `smt` | `SmtEncoder` 将事件图编码为前缀、生命周期、互斥、全局预算和等待环约束，解码候选见证 |
 | `replay` | `WitnessChecker` 从方法控制流独立重放具体输入和调度，核实持锁者、join 目标和环上的每条等待边 |
