@@ -180,7 +180,7 @@ java examples/PoolProbe.java
 
 ## 从现有课程框架开始
 
-以下路径相对于同级目录 `../sa-labs/handout/Tai-e/src/main/java/`。建议先在独立项目里做实验，原实验目录可作为接口参考。
+以下路径相对于[仓库内的课程框架源码](third_party/Tai-e/src/main/java/)。独立分析器位于 [analyzer/](analyzer/)。
 
 | 本地已有部件 | 可以复用 | 要自己补的部分 |
 |---|---|---|
