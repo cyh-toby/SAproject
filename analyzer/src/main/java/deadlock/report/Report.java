@@ -1,0 +1,108 @@
+package deadlock.report;
+
+import deadlock.Analyzer.Result;
+import deadlock.model.Bounds;
+import deadlock.model.Candidate.Step;
+import deadlock.model.Event;
+import deadlock.model.Expr;
+
+import java.io.PrintStream;
+import java.util.ArrayDeque;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.StringJoiner;
+
+public final class Report {
+    private Report() {}
+
+    public static void print(PrintStream out, String entry, Bounds bounds,
+                             Map<Integer, Integer> fixed, Result result) {
+        out.println(result.status() + "  " + entry);
+        out.printf("MAX_CALL_DEPTH=%d  MAX_TOTAL_LOOP_ITERATIONS=%d  MAX_THREAD_DEPTH=%d  MAX_THREADS=%d%n",
+                bounds.maxCallDepth(), bounds.maxIterations(), bounds.maxThreadDepth(), bounds.maxThreads());
+        if (!fixed.isEmpty()) out.println("Fixed arguments (zero-based): " + fixed);
+        if (!result.reason().isEmpty()) out.println("Reason: " + result.reason());
+        var graph = result.graph();
+        if (graph == null) return;
+        var events = graph.events();
+        out.printf(Locale.ROOT, "Potential threads=%d  events=%d  ITE=%d  analysis=%.1fms  SMT=%.1fms%n",
+                graph.threadCount(), events.size(), iteCount(events),
+                result.elapsedNanos() / 1e6, result.solverNanos() / 1e6);
+        if (result.witness() != null) {
+            var witness = result.witness();
+            var input = new StringJoiner(", ", "Input: ", "  H=0  replay OK");
+            for (int i = 0; i < witness.inputs().size(); i++) {
+                input.add(graph.inputs().get(i).name() + "=" + witness.inputs().get(i));
+            }
+            out.println(input);
+            int sequence = -witness.prefix().size();
+            var values = new IdentityHashMap<Expr, Integer>();
+            for (Step step : witness.prefix()) {
+                String description = operation(step);
+                if (step.kind() == Event.Kind.CREATE && !graph.threads().isEmpty()) {
+                    var child = graph.threads().get(step.arg());
+                    var args = child.args().stream().map(e -> e.evaluate(witness.inputs(), values)).toList();
+                    description += " " + child.entry() + " args=" + args;
+                }
+                out.printf("%4d  T%d  %s  %s%n", sequence++, step.tid(), description, step.site());
+            }
+            var cycle = new StringBuilder("Cycle: T" + witness.cycle().get(0).tid());
+            for (var wait : result.waits()) {
+                Step request = wait.request();
+                String label = wait.acquisition() == null ? "join" : "lock " + request.arg();
+                cycle.append(" --").append(label).append("--> T").append(wait.owner());
+                out.printf("   H  T%d  %s  %s  -> T%d%s%n", request.tid(), operation(request),
+                        request.site(), wait.owner(), wait.acquisition() == null ? ""
+                                : " acquired at " + wait.acquisition().site());
+            }
+            out.println(cycle);
+        }
+        long iterations = events.stream().filter(e -> e.kind() == Event.Kind.ITER).count();
+        if (iterations > bounds.maxIterations()) {
+            out.printf("Global ITER constraint: total completed across all threads <= %d (%d potential)%n",
+                    bounds.maxIterations(), iterations);
+        }
+        for (Event e : events) {
+            if (e.kind() == Event.Kind.CUT) {
+                out.printf("Potential CUT T%d  %s  %s  guard=%s%n", e.tid(), e.site(),
+                        e.reason(), formatGuard(e.guard(), 4));
+            }
+        }
+    }
+
+    private static String operation(Step step) {
+        return switch (step.kind()) {
+            case CREATE, JOIN -> step.kind() + "(T" + step.arg() + ")";
+            case REQUIRE, RELEASE -> step.kind() + "(" + step.arg() + ")";
+            default -> step.kind().name();
+        };
+    }
+
+    private static String formatGuard(Expr expr, int depth) {
+        if (expr.op() == Expr.Op.CONST) return Integer.toString(expr.value());
+        if (expr.op() == Expr.Op.INPUT) return "arg" + expr.value();
+        if (depth == 0) return "...";
+        var args = new StringJoiner(",", expr.op() + "(", ")");
+        for (var child : expr.args()) args.add(formatGuard(child, depth - 1));
+        return args.toString();
+    }
+
+    private static int iteCount(List<Event> events) {
+        var seen = new IdentityHashMap<Expr, Boolean>();
+        var work = new ArrayDeque<Expr>();
+        for (var event : events) {
+            work.push(event.guard());
+            work.push(event.arg());
+        }
+        int count = 0;
+        while (!work.isEmpty()) {
+            Expr e = work.pop();
+            if (seen.put(e, true) != null) continue;
+            if (e.op() == Expr.Op.ITE) count++;
+            work.addAll(e.args());
+        }
+        return count;
+    }
+}

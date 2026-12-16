@@ -30,6 +30,13 @@ val jarName = "${metadata.getProperty("projectArtifactId")}-all-${metadata.getPr
 val taieJar = files(taie.resolve("build/$jarName")).builtBy(buildTaiE)
 val nativeDir = taie.resolve("build/smt-native")
 
+// JavaSMT also looks for the platform libraries alongside its JAR in a distribution.
+distributions.main {
+    contents {
+        from(files(nativeDir).builtBy(buildTaiE)) { into("lib") }
+    }
+}
+
 dependencies {
     implementation(taieJar)
     testImplementation(platform("org.junit:junit-bom:6.0.0"))
@@ -63,9 +70,9 @@ tasks.withType<JavaExec>().configureEach {
 
 tasks.register<JavaExec>("demo") {
     group = "application"
-    description = "Inspect the J1 entry method and its calls with Tai-e."
+    description = "Find and replay the J1 lock/join deadlock."
     inputs.dir(subjectClasses)
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set(application.mainClass)
-    args("inspect", subjectClasses.get().asFile.absolutePath, "<Demo: void main(int)>")
+    args("analyze", subjectClasses.get().asFile.absolutePath, "<Demo: void main(int)>")
 }

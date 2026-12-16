@@ -1,62 +1,95 @@
 # SAproject · Java 有界死锁分析
 
-给定 Java 字节码和入口方法，目标是在指定界限内寻找一组输入和一段调度，使一组线程因不可重入锁或 `join` 形成循环等待。模型、界限和验收用例见[架构设计](架构.md)。
+给定 Java 17 字节码和一个静态入口，分析器寻找一组输入和一段可执行的调度，使至少一组线程形成循环等待。它支持不可重入锁、创建线程和 `join` 的混合等待环。其他线程仍可运行。判定语义和验收用例见[架构设计](架构.md)。
 
-**当前进度**　已接通课程版 Tai-e、JavaSMT 和 Z3。命令行可以检查单个方法的正常控制流图和调用点。死锁约束、见证重放和最终判定待实现。
+## 运行示例
 
-## 快速验证
-
-使用 x64 或 ARM64 的 JDK 17，在仓库根目录运行以下命令。首次构建需要下载 Gradle、Gradle 插件和 Maven 依赖。
+使用 x64 或 ARM64 的 JDK 17，在仓库根目录运行以下 PowerShell 命令。首次构建需联网下载 Gradle、插件和 Maven 依赖。Linux 和 macOS 将 `.\gradlew.bat` 换成 `./gradlew`。
 
 ```powershell
 .\gradlew.bat check demo
 ```
 
-Linux 和 macOS 使用 `./gradlew check demo`。根目录脚本复用课程版 Gradle Wrapper。[构建脚本](analyzer/build.gradle.kts) 调用 Tai-e 的 `fatJar`，同时准备当前平台的 Z3 原生库。仓库已包含[固定版本的完整 Tai-e 源码](third_party/README.md)，无需另行检出课程仓库或手动拷贝 JAR。
-
-- `check` 运行[前端集成测试](analyzer/src/test/java/deadlock/frontend/taie/TaiEFrontendTest.java)和 [Z3 测试](analyzer/src/test/java/deadlock/smt/Z3SmokeTest.java)。后者验证 32 位有符号整数的两条分支条件互斥。
-- `demo` 单独编译 [J1 样例](analyzer/src/subjects/java/Demo.java)，读取 `<Demo: void main(int)>` 并打印调用位置。该方法没有标准 JVM 启动签名，Tai-e 的 `main class was not given` 提示不影响按签名加载。
-
-样例输出节选如下。第 2 处创建方法引用，子线程创建发生在随后的 `thread_create` 调用。
+`check` 运行测试，`demo` 单独编译 [Demo.java](analyzer/src/subjects/java/Demo.java)，随后分析 `<Demo: void main(int)>`。这是普通静态方法，Tai-e 的 `main class was not given` 提示不影响加载。下面是一次运行的输出节选。
 
 ```text
-<Demo: void main(int)>  |  normal CFG: 9 nodes
-  IR 1  line 19  <Sync: void lock_require(int)>
-  IR 2  line 20  method reference <Demo: void worker(int)>
-  IR 3  line 20  <Sync: int thread_create(Sync$Target,int)>
-  IR 4  line 21  <Sync: void thread_join(int)>
-  IR 5  line 22  <Sync: void lock_release(int)>
+DEADLOCK  <Demo: void main(int)>
+MAX_CALL_DEPTH=4  MAX_TOTAL_LOOP_ITERATIONS=4  MAX_THREAD_DEPTH=3  MAX_THREADS=16
+Input: x=1  H=0  replay OK
+  -2  T0  REQUIRE(1)  <Demo: void main(int)>:19 ir=1
+  -1  T0  CREATE(T1) <Demo: void worker(int)> args=[1]  <Demo: void main(int)>:20 ir=3
+   H  T0  JOIN(T1)  <Demo: void main(int)>:21 ir=4  -> T1
+   H  T1  REQUIRE(1)  <Demo: void worker(int)>:13 ir=3  -> T0 acquired at <Demo: void main(int)>:19 ir=1
+Cycle: T0 --join--> T1 --lock 1--> T0
 ```
 
-运行 `demo` 后，还可以单独检查子线程入口。检查其他程序时，将下方的类目录和完整方法签名换成相应值。建议用 `javac -g --release 17` 编译输入，以便保留源位置。
+这里 `T0` 拿到锁 1 后创建了 `T1`。当 `x > 0` 时，子线程必须先拿到锁 1 才能结束，父线程又要等子线程结束才会解锁。负序号表示已完成事件，`H` 标记尚未成功的请求。求解器也可能给出其他正整数。
+
+### 命令行
+
+一次构建后可以直接运行脚本。下列命令依次检查字节码、固定输入使 J1 无环、寻找反向锁序死锁，以及触发共享数据的覆盖提示。
 
 ```powershell
-.\gradlew.bat :analyzer:run --args="inspect analyzer/build/classes/java/subjects '<Demo: void worker(int)>'"
+.\gradlew.bat installDist :analyzer:compileSubjectsJava
+$cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
+$classes = 'analyzer\build\classes\java\subjects'
+
+& $cli inspect $classes '<Demo: void main(int)>'
+& $cli analyze $classes '<Demo: void main(int)>' --input 0=0
+& $cli analyze $classes '<Locks: void l1Opposite(int)>'
+& $cli analyze $classes '<Scenarios: void mutable(int)>'
 ```
 
-## 代码放在哪里
+也可以直接使用 Gradle。以下例子中，父子线程分别进入循环体 3 次和 2 次。将全局预算从默认的 4 提升到 5，才可见混合等待环。
 
-自研代码统一放在 [`analyzer/src/main/java/deadlock/`](analyzer/src/main/java/deadlock/)，从 [Main.java](analyzer/src/main/java/deadlock/Main.java) 启动。使用一个 Java 17 模块，按包划分职责。课程框架和实验模板原样保留在 [`third_party/Tai-e/`](third_party/Tai-e/)，升级时可以独立替换。
+```powershell
+.\gradlew.bat :analyzer:run --args="analyze analyzer/build/classes/java/subjects '<Scenarios: void combined(int)>' --input 0=2 --max-iterations 5"
+```
 
-| 目录 | 用途 |
+| 选项 | 默认值 | 含义 |
+|---|---|---|
+| `--input` | 所有入口参数均为符号值 | 按下标固定部分输入，例如 `--input 0=1,1=-2`。下标从 0 开始，布尔值用 0 或 1 |
+| `--max-call-depth` | 4 | 每个线程的根帧为 0，普通调用返回后恢复深度 |
+| `--max-iterations` | 4 | 所有线程和调用在已完成前缀中进入循环体的总次数 |
+| `--max-thread-depth` | 3 | 主线程深度为 0 |
+| `--max-threads` | 16 | 含主线程在内的潜在线程实例数，可调至 32 |
+| `--timeout-ms` | 30000 | 每次求解器会话的毫秒限时，0 关闭。加载类、展开及启动原生库的时间另计 |
+
+### 结果解释
+
+- **`DEADLOCK`**　存在经独立具体解释器重放验证的输入、事件前缀和等待环。仅需一组可行调度。
+- **`NO_DEADLOCK_WITHIN_BOUNDS`**　在给定输入约束、展开界限和支持的语义内查完且无环。不能据此推断无界安全。
+- **`UNKNOWN`**　没有可重放的见证，且仍有可达的未支持行为、潜在线程生成缺口、无效释放或句柄、超时等问题。原因见 `Reason`。
+
+`Potential CUT` 列出静态展开的截断位置和路径条件。它可能位于未选中的分支。超出调用、循环或线程深度的边不能继续执行；生成名额造成的可达遗漏会影响否定结论。
+
+## 分析自己的程序
+
+1. 参考 [Demo.java](analyzer/src/subjects/java/Demo.java) 声明 `Sync` 及其 `Target` 接口。允许带包名的 `Sync`。四个 `static native` 方法仅用作分析标记，无需编写原生实现。不要直接执行样例。
+2. 用 `javac -g --release 17 -encoding UTF-8 -d classes Demo.java` 编译。将所有待分析类置于同一个类目录；保留调试信息有助于定位源码。
+3. 运行 `& $cli analyze classes '<Demo: void main(int)>'`。入口和普通被调方法使用静态方法，参数为 `int` 或 `boolean`，返回 `void`、`int` 或 `boolean`。重编译后重新启动命令。
+
+| 原语 | 建模语义 |
 |---|---|
-| `analyzer/src/main/java/deadlock/` | 分析器实现 |
-| `analyzer/src/test/java/deadlock/` | 按同名包组织单元测试和集成测试，手写事件图也放在测试端 |
-| `analyzer/src/subjects/java/` | 待分析的 Java 输入，单独编译并保留行号，避免与分析器或 JUnit 共用类路径 |
-| `examples/`、根目录调研笔记与文献 | 早期选题资料，保留原有运行方式 |
+| `Sync.lock_require(int)` | 按锁号申请独占、不可重入的锁。同一线程重复申请可自锁 |
+| `Sync.lock_release(int)` | 只有当前持有者可释放。不同锁允许非栈式释放 |
+| `Sync.thread_create(Sync.Target,int)` | 由静态方法引用或可解析的静态 Lambda 异步启动线程，返回唯一句柄 |
+| `Sync.thread_join(int)` | 等待句柄对应的线程结束。句柄可复制、传参和按分支合并，不能伪造 |
 
-### 包与依赖方向
+普通计算使用 Java 32 位整数语义，包括溢出、移位和有符号除余。循环按字节码中能恢复的自然循环计数。编译器完全消除的源代码循环无法从类文件还原，检测到的歧义或不可约控制流按未支持处理。当前保守处理字段与数组访问、异常处理器、类初始化、动态派发和原生 Java 并发 API。模型没有超时等待、中断或线程结束时的隐式解锁。
 
-当前已有 `Main` 和 [`frontend.taie`](analyzer/src/main/java/deadlock/frontend/taie/TaiEFrontend.java) 的检查入口。下表是第一版实现计划，其余包随对应功能加入。
+## 代码组织
 
-| 包 | 主要类型与职责 |
+| 位置 | 职责 |
 |---|---|
-| `model` | 定义 `Bounds`、`SourceSite`、方法控制流、`ThreadInstance`、`EventGraph`、`Witness`。只使用 Java 类型 |
-| `frontend.taie` | 由 `TaiEFrontend` 管理 World，读取 IR、CFG 和源码位置。按完整签名识别原语，将调用实参、返回句柄和方法引用转成模型对象 |
-| `expand` | `SyncSlice` 检查影响同步的值和分支，`BoundedExpander` 展开调用、循环和潜在线程实例，记录 `ITER`、`CUT` 和覆盖缺口 |
-| `symbolic` | `EventGraphBuilder` 在各线程内传播符号环境，用 Guard 和 ITE 合并分支，保留锁与句柄的来源 |
-| `smt` | `SmtEncoder` 将事件图编码为前缀、生命周期、互斥、全局预算和等待环约束，解码候选见证 |
-| `replay` | `WitnessChecker` 从方法控制流独立重放具体输入和调度，核实持锁者、join 目标和环上的每条等待边 |
-| `report` | 输出判定、界限、截断位置和证据。仅通过重放的见证可报告 `DEADLOCK` |
+| [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行与分析流程，判定三种结果 |
+| [frontend.taie](analyzer/src/main/java/deadlock/frontend/taie/) | 构建 World、提取正常 CFG、识别原语与循环体入口，转换为独立指令 |
+| [model](analyzer/src/main/java/deadlock/model/) | 程序、符号表达式、事件、线程实例、界限和候选见证 |
+| [expand](analyzer/src/main/java/deadlock/expand/) 与 [symbolic](analyzer/src/main/java/deadlock/symbolic/) | 局部变量活性、有界展开、分支合并和线程实例化 |
+| [smt](analyzer/src/main/java/deadlock/smt/) | JavaSMT 和 Z3 编码连续前缀、持锁区间及循环等待，解码候选见证 |
+| [replay](analyzer/src/main/java/deadlock/replay/) 与 [report](analyzer/src/main/java/deadlock/report/) | 具体解释程序、逐事件核验并打印证据 |
+| [subjects](analyzer/src/subjects/java/) 与 [test](analyzer/src/test/java/deadlock/) | 独立编译的分析输入、手写图、端到端回归和小规模交错穷举对照 |
+| [third_party/Tai-e](third_party/README.md) | 固定的课程版源码，保留上游构建方式和许可证 |
+| [examples](examples/) 和调研资料 | 早期项目探针，独立于检测器 |
 
-让 Tai-e 类型留在 `frontend.taie`，JavaSMT 类型留在 `smt`。两端通过 `model` 交换数据，重放器无需读取求解器公式。这样可以先用手写的 L1、L2、J1 事件图验证求解与重放，再用同一组用例检查自动提取的结果。
+根目录脚本复用课程版 Gradle Wrapper。[构建脚本](analyzer/build.gradle.kts) 调用框架的 `fatJar` 并准备当前平台的 Z3 原生库，无需同级课程仓库。运行 `.\gradlew.bat build` 可在 `analyzer/build/distributions/` 生成当前平台的发布包。测试报告位于 `analyzer/build/reports/tests/test/index.html`。
