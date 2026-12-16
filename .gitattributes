@@ -1,0 +1,10 @@
+* text=auto
+*.java text eol=lf
+*.kts text eol=lf
+*.md text eol=lf
+gradlew text eol=lf
+*.bat text eol=crlf
+
+# Preserve the course repository's original bytes, including mixed line endings.
+third_party/Tai-e/** -text !eol linguist-vendored
+third_party/Tai-e/gradlew text eol=lf

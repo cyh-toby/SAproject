@@ -1,0 +1,19 @@
+# Gradle, Kotlin and Java build products
+.gradle/
+.kotlin/
+build/
+out/
+bin/
+*.class
+!third_party/Tai-e/src/test/resources/**/*.class
+
+# Tai-e logs and analysis output
+output/
+
+# Local IDE settings
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
