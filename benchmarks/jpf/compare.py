@@ -1,0 +1,186 @@
+"""Compare each concrete catalog input on the same Java class files with JPF and Tai-e."""
+
+import argparse
+import csv
+import os
+import re
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES = ROOT / "benchmarks/java"
+REV = "6964d9b27065a778b988ebf619e8c66b9a797ec5"  # jpf-core java-17
+DEAD = "DEADLOCK"
+CLEAR = "NO_DEADLOCK_WITHIN_BOUNDS"
+
+
+def javac(cwd, dest, sources, *options):
+    dest.mkdir(exist_ok=True, parents=True)
+    # Windows has a command-line length limit. Source paths are relative to cwd.
+    listing = dest / "sources.txt"
+    listing.write_text("".join(f'"{file.as_posix()}"\n' for file in sorted(sources)), encoding="utf-8")
+    subprocess.run(["javac", "-J-XX:TieredStopAtLevel=1", "-J-Duser.language=en",
+                    "-g", "-proc:none", "-encoding", "UTF-8",
+                    "-d", dest, *options, "@" + str(listing)], cwd=cwd, check=True)
+
+
+def build_jpf(repo, work):
+    """Build the host and model classes from pinned Git objects, without Gradle plugins or tests."""
+    archive = work / "core.zip"
+    areas = ["src/main", "src/peers", "src/annotations", "src/classes"]
+    subprocess.run(["git", "-C", repo, "archive", "--format=zip", "-o", archive, REV,
+                    "jpf.properties", *areas], check=True)
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(work)
+    host, model = work / "build/main", work / "build/classes"
+
+    def files(*roots):
+        return [p.relative_to(work) for root in roots for p in (work / root).rglob("*.java")]
+
+    javac(work, host, files(*areas[:3]),
+          "--add-exports", "java.base/jdk.internal.access=ALL-UNNAMED",
+          "--add-exports", "java.base/jdk.internal.misc=ALL-UNNAMED")
+    # Match the upstream gradle/source-sets.gradle module layout.
+    options = ["--add-exports", "java.base/sun.net.www.protocol.http=ALL-UNNAMED",
+               "--add-reads", "java.base=ALL-UNNAMED"]
+    for module in ("java.base", "java.logging", "java.xml"):
+        options += ["--patch-module", f"{module}=src/classes/modules/{module}"]
+    javac(work, model, files("src/classes/gov", "src/classes/org"), "-cp", host, *options)
+    javac(work, model / "modules", files("src/classes/modules"),
+          "-cp", os.pathsep.join((str(host), str(model))), "--module-source-path",
+          "src/classes/modules", *options)
+    # Do not use ~/.jpf or any installed JPF extensions.
+    (work / "site.properties").write_text("jpf-core = ${config_path}\n", encoding="ascii")
+
+
+def catalog(work):
+    def rows(name):
+        with (CASES / name).open(encoding="utf-8") as f:
+            return list(csv.DictReader(f, delimiter="\t"))
+
+    fixed = rows("fixed.tsv")
+    arities = {row["class"]: len(row["inputs"].split(",")) for row in fixed}
+    sources, adapters, zero = [], [], []
+    for row in rows("cases.tsv"):
+        name = row["class"]
+        file = Path(name + ".java")
+        sources.append(file)
+        if re.search(r"\bmain\s*\(\s*String\s*\[\s*]", (CASES / file).read_text(encoding="utf-8")):
+            if name not in arities:
+                zero.append(row)
+        else:
+            # The JPF VM starts at main(String[]). Only adapt its calling convention.
+            args = ", ".join(f"Integer.parseInt(a[{i}])" for i in range(arities[name]))
+            adapters.append(f"class Start{name} {{ public static void main(String[] a) throws Exception "
+                            f"{{ {name}.main({args}); }} }}")
+    if not fixed or not zero:
+        raise ValueError("Expected both fixed-input and argument-free benchmark cases")
+    javac(CASES, work / "targets", sources, "--release", "17")
+    if adapters:
+        (work / "Adapters.java").write_text("\n".join(adapters), encoding="utf-8")
+        javac(work, work / "targets", [Path("Adapters.java")], "-cp", "targets", "--release", "17")
+    return zero + fixed
+
+
+def execute(tool, work, out, timeout, commands, options, entry):
+    # Re-enter each tool's normal CLI, with one host JVM for each tool.
+    listing = work / (tool + ".args")
+    listing.write_text("".join("\t".join(row) + "\n" for row in commands), encoding="utf-8")
+    log = out / (tool + ".log")
+    failed = [""] * len(commands)
+    try:
+        run = subprocess.run(["java", "-XX:TieredStopAtLevel=1", "-Xmx512m", "-Duser.language=en",
+                              *options, "Batch", entry, listing], cwd=work,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log.write_text("timeout\n", encoding="utf-8")
+        return failed
+    log.write_text(run.stdout, encoding="utf-8")
+    reports = re.split(r"^=== INPUT [0-9]+ ===$", run.stdout, flags=re.M)[1:]
+    return reports if run.returncode == 0 and len(reports) == len(commands) else failed
+
+
+def jpf_result(report, target, values):
+    # JPF also exits with code zero for uncaught exceptions and incomplete searches.
+    args = ",".join(f'"{value}"' for value in values)
+    states = re.search(r"^states:\s+new=(\d+),visited=\d+,backtracked=\d+,end=(\d+)", report, re.M)
+    if (f"\n{target}.main({args})\n" not in report or "search finished:" not in report
+            or not re.search(r"^search:\s+maxDepth=\d+,constraints=0$", report, re.M)
+            or not states or int(states[1]) < 1):
+        return "UNKNOWN", "-"
+    if re.search(r'^error #1: gov\.nasa\.jpf\.vm\.NotDeadlockedProperty "deadlock encountered:', report, re.M):
+        return DEAD, states[1]
+    if "\nno errors detected\n" in report and int(states[2]) > 0 and "\nerror #" not in report:
+        return CLEAR, states[1]
+    return "UNKNOWN", states[1]
+
+
+def taie_result(report, name, values, cycle):
+    verdict = re.search(r"^(DEADLOCK|NO_DEADLOCK_WITHIN_BOUNDS)  <(\w+): void main\(", report, re.M)
+    if not verdict or verdict[2] != name:
+        return "UNKNOWN"
+    if verdict[1] == DEAD:
+        ring = re.search(r"^Cycle: (.*)$", report, re.M)
+        if (not ring or "replay OK" not in report or ring[1].count("--> T") != int(cycle)
+                or values and "\nInput values: " + " ".join(values) + "\n" not in report):
+            return "INVALID_WITNESS"
+    return verdict[1]
+
+
+def compare(work, out, timeout):
+    lib = ROOT / "analyzer/build/install/analyzer/lib"
+    failures = 0
+    queries = catalog(work)
+    javac(Path(__file__).resolve().parent, work / "batch", [Path("Batch.java")])
+    jpf_commands, taie_commands, targets = [], [], []
+    for row in queries:
+        name, inputs = row["class"], row["inputs"]
+        values = [] if inputs == "-" else inputs.split(",")
+        adapter = (work / "targets" / f"Start{name}.class").exists()
+        target = "Start" + name if adapter else name
+        targets.append((target, values))
+        jpf_commands.append(["+site=site.properties", "+jpf-core.classpath=build/classes;build/classes/modules",
+                             "+classpath=targets", target, *values])
+        cli = ["analyze", "targets", name]
+        if not adapter:
+            cli += ["--arg-count", str(len(values))]
+        if values:
+            cli += ["--input", ",".join(f"{j}={v}" for j, v in enumerate(values))]
+        taie_commands.append(cli)
+    jpf_options = ["-cp", "batch" + os.pathsep + "build/main"]
+    taie_options = [f"-Djava.library.path={lib}", "-cp", "batch" + os.pathsep + str(lib / "*")]
+    jpf = execute("jpf", work, out, timeout, jpf_commands, jpf_options, "gov.nasa.jpf.JPF")
+    taie = execute("taie", work, out, timeout, taie_commands, taie_options, "deadlock.Main")
+    with (out / "results.tsv").open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
+        writer.writerow(["class", "inputs", "expected", "jpf", "taie", "jpf_new_states", "match"])
+        for i, row in enumerate(queries):
+            name, inputs = row["class"], row["inputs"]
+            target, values = targets[i]
+            jp, states = jpf_result(jpf[i], target, values)
+            ta = taie_result(taie[i], name, values, row["cycle"])
+            match = jp == ta == row["expected"] and jp in (DEAD, CLEAR)
+            failures += not match
+            writer.writerow([name, inputs, row["expected"], jp, ta, states, str(match).lower()])
+            f.flush()
+            print(name, inputs, jp, ta, "OK" if match else "FAIL", flush=True)
+    print(f"{len(queries)} concrete queries, {failures} disagreements or incomplete checks")
+    return failures != 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jpf", type=Path, required=True, help=f"Local jpf-core repo containing {REV}")
+    parser.add_argument("--out", type=Path, default=ROOT / "analyzer/build/benchmarks/jpf")
+    parser.add_argument("--timeout", type=int, default=300, help="Per-tool timeout in seconds")
+    args = parser.parse_args()
+    if not (ROOT / "analyzer/build/install/analyzer/lib/analyzer.jar").is_file():
+        parser.error("Build :analyzer:installDist first")
+    output = args.out.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as tmp:
+        build_jpf(args.jpf.resolve(), Path(tmp))
+        raise SystemExit(int(compare(Path(tmp), output, args.timeout)))

@@ -18,7 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -30,7 +29,7 @@ import static deadlock.bench.ScheduleOracle.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Independent scripts transcribed from the synchronization protocols, not the analyzed IR. */
-@Tag("benchmark")
+@Tag("legacy-benchmark")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CatalogTest {
     private static final Path CLASSES = Path.of(System.getProperty("subjects.dir"));
@@ -46,29 +45,12 @@ class CatalogTest {
         @Override public String toString() { return source + "/" + method + "(" + input + ")"; }
     }
 
-    private static Action parse(String op) {
-        int target = Integer.parseInt(op.substring(1));
-        return switch (op.charAt(0)) {
-            case '+' -> take(target);
-            case '-' -> drop(target);
-            case 'C' -> start(target);
-            case 'J' -> join(target);
-            default -> throw new IllegalArgumentException(op);
-        };
-    }
-
-    private static List<Action> script(String text) {
-        if (text.equals(".")) return List.of();
-        return Arrays.stream(text.split(" ")).map(CatalogTest::parse).toList();
-    }
-
     private static List<Case> catalog() throws IOException {
         try (var in = CatalogTest.class.getResourceAsStream("/benchmarks/catalog.tsv")) {
             assertNotNull(in, "Missing catalog.tsv in test resources");
             return new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().skip(1).map(line -> {
                 var cols = line.split("\t");
-                var rows = Arrays.stream(cols[4].split(" / ")).map(CatalogTest::script).toList();
-                return new Case(cols[0], cols[1], cols[2], Integer.parseInt(cols[3]), new ScheduleOracle(rows));
+                return new Case(cols[0], cols[1], cols[2], Integer.parseInt(cols[3]), ScheduleOracle.parseThreads(cols[4]));
             }).toList();
         }
     }

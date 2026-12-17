@@ -2,6 +2,7 @@ package deadlock.bench;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,6 +25,26 @@ record ScheduleOracle(List<List<Action>> scripts) {
     static Action start(int child) { return start(child, 0); }
     static Action start(int child, int handle) { return new Action(Kind.CREATE, child, handle); }
     static Action join(int child) { return new Action(Kind.JOIN, child, 0); }
+
+    static ScheduleOracle parseThreads(String text) {
+        return new ScheduleOracle(Arrays.stream(text.split(" / ")).map(ScheduleOracle::script).toList());
+    }
+
+    private static Action parse(String op) {
+        int target = Integer.parseInt(op.substring(1));
+        return switch (op.charAt(0)) {
+            case '+' -> take(target);
+            case '-' -> drop(target);
+            case 'C' -> start(target);
+            case 'J' -> join(target);
+            default -> throw new IllegalArgumentException(op);
+        };
+    }
+
+    private static List<Action> script(String text) {
+        if (text.equals(".")) return List.of();
+        return Arrays.stream(text.split(" ")).map(ScheduleOracle::parse).toList();
+    }
 
     private static final int ABSENT = -1;
     private static final int ENDED = -2;

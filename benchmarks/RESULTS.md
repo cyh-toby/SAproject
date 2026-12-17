@@ -1,8 +1,8 @@
-# Java 有界死锁基准结果
+# 归档的 Sync 实验结果
 
-本文保留最初的兼容性和差分实验。加入普通 Java 前端之后，15 个原版入口已经用 Tai-e 直接复测，见[普通 Java 源码结果](JAVA.md)。
+[当前 Java 基准与结果](README.md)使用真实线程和可重入锁。本文保留最初的兼容性和差分实验。加入普通 Java 前端之后，15 个原版入口已经用 Tai-e 直接复测，见[普通 Java 源码结果](JAVA.md)。
 
-本次验证于 2026-12-16 至 17 日在 Windows 上完成，使用 Microsoft OpenJDK 17.0.4.1、课程版 Tai-e、JavaSMT 和 Z3。[筛选依据、来源和运行命令](README.md)列出了每项缩减。分析器基线为 [aecf7a1](https://github.com/cyh-toby/SAproject/commit/aecf7a1be2ec1ec071ffd9a11e5b4758c7ae6ee0)。常规分析使用调用深度 4、全局循环预算 4、线程深度 3、最多 16 个线程。调度基准每次求解器会话限时 10 秒，循环基准为 5 秒。
+本次验证于 2026-12-16 至 17 日在 Windows 上完成，使用 Microsoft OpenJDK 17.0.4.1、课程版 Tai-e、JavaSMT 和 Z3。[筛选依据、来源和运行命令](LEGACY.md)列出了每项缩减。分析器基线为 [aecf7a1](https://github.com/cyh-toby/SAproject/commit/aecf7a1be2ec1ec071ffd9a11e5b4758c7ae6ee0)。常规分析使用调用深度 4、全局循环预算 4、线程深度 3、最多 16 个线程。调度基准每次求解器会话限时 10 秒，循环基准为 5 秒。
 
 **推荐将公开的锁协议和自建对照用于日常回归。有源码且结论依赖精确入体次数时，用 MarkLoops 制备输入。** 这次暴露的判定错误集中在循环边界恢复。仅依靠字节码时，消除已知误判的代价是拒绝判断更多歧义程序。
 
@@ -72,7 +72,7 @@ $marked = 'analyzer/build/benchmarks/loops-marked-all/input/classes'
 
 ## 重现实验
 
-使用[运行说明](README.md)的 `check`、`:analyzer:benchmark` 和两次 `-PloopMode=all`，再运行 `python benchmarks/summarize.py`。本次 `check` 有 201 个 JUnit 测试，0 失败、0 跳过，部分测试在内部遍历多组输入。JUnit 数与上表有重叠。汇总脚本会核验测试点集合、JVM 参照一致性、最终判定和轨迹，输出到 `analyzer/build/benchmarks/summary/`。自定义随机数量时需配套 `--extra`。
+使用[运行说明](LEGACY.md)的 `check`、`:analyzer:legacyBenchmark` 和两次 `-PloopMode=all`，再运行 `python benchmarks/summarize_legacy.py`。本次 `check` 有 201 个 JUnit 测试，0 失败、0 跳过，部分测试在内部遍历多组输入。JUnit 数与上表有重叠。汇总脚本会核验测试点集合、JVM 参照一致性、最终判定和轨迹，输出到 `analyzer/build/benchmarks/summary/`。自定义随机数量时需配套 `--extra`。
 
 仅在需要重测历史基线时，另构建旧版安装包，在新版本根目录使用当前的测试驱动和旧版的库。下例使用空的 `build/baseline` 目录，不切换工作分支。
 
@@ -87,6 +87,6 @@ $driver = (Resolve-Path 'analyzer/build/classes/java/loopBench').Path
 java "-Djava.library.path=$lib" -cp "$driver;$lib/*" LoopBenchmark all build/old-loops raw
 ```
 
-旧版本存在差异，当前驱动写完报告后会以非零状态结束。确认 `summary.txt` 和完整的 `results.tsv` 已生成，再运行 `python benchmarks/summarize.py --baseline build/old-loops/results.tsv`。测试机上以独立 JVM 分开测量，避免混用版本。基线全量测量后，驱动增加了失败退出检查。另从归档重建基线，确认分析器 JAR 散列相同。用当前驱动的 `default` 模式复测，25,970 组轨迹和 3,710 组默认预算判定与基线首次测量逐项一致。
+旧版本存在差异，当前驱动写完报告后会以非零状态结束。确认 `summary.txt` 和完整的 `results.tsv` 已生成，再运行 `python benchmarks/summarize_legacy.py --baseline build/old-loops/results.tsv`。测试机上以独立 JVM 分开测量，避免混用版本。基线全量测量后，驱动增加了失败退出检查。另从归档重建基线，确认分析器 JAR 散列相同。用当前驱动的 `default` 模式复测，25,970 组轨迹和 3,710 组默认预算判定与基线首次测量逐项一致。
 
 这些模板专门针对容易出错的边界，多个测试点共享实现，不能当作真实程序的误判率或完备性证明。纯字节码可能已经丢掉源级结构，也无法保证识别出所有歧义。

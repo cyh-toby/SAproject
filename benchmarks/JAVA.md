@@ -19,7 +19,7 @@
 - 为保持与历史记录相同的测试条件，脚本对 14 个标准 `main(String[])` 显式指定 `arg-count:0`，其中 DiningPhil 使用默认六席。直接使用分析器时可以让参数保持符号化。startInside 沿用 [ThreadCrazyness.Test.m4](https://github.com/abelunibo/Java-Deadlocks/blob/a6a24359e7a337c870400dfa3a7bf000e399f062/ThreadCrazyness/src/deadlockExamples/Test.java) 静态入口。该类的 main 调用另一个涉及 wait/notify 的方法，不包含在这 15 次运行内。
 - 调用深度 4、线程深度 3、最多 16 个线程，统一设置全局循环预算 12，求解器会话限时 30 秒。DiningPhil 先用 6 次入体创建餐叉，再用 6 次启动线程。默认预算 4 无法看见全部工人。
 - 采用 [README 中的 Java 语义](../README.md#支持范围)，包括正常控制台输出、无异步中断和可确定对象身份。报告的环经过独立的并发事件重放，重放以静态前端展开的局部轨迹为依据。
-- [模型测试](RESULTS.md)使用独立穷举器检查人工脚本。两类实验的数据分别记录。
+- [原生 Java 基准](README.md)另用独立穷举器检查生成程序，并用 JPF 对照手写程序的给定输入。本文的上游兼容性数据单独记录。
 
 ## 复现
 

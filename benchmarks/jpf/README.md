@@ -1,0 +1,30 @@
+# 用 Java Pathfinder 独立检查原生 Java 基准
+
+对[手写基准](../java/README.md)的 28 个类做了 55 次具体输入对照。两套工具与预期标签 **55/55 一致**，JPF 各次搜索累计报告 14,920 个新状态。[逐项结果](results.tsv)包括具体输入、预期标签、两套工具的判定和每次搜索的新状态数。
+
+| 被测入口 | 查询 | 有环 | 无环 | 未知或不一致 |
+|---|---:|---:|---:|---:|
+| 标准主方法，零参数 | 10 | 5 | 5 | 0 |
+| 标准主方法，两个命令行参数 | 5 | 1 | 4 | 0 |
+| 标量主方法，两个或三个整数 | 40 | 8 | 32 | 0 |
+| 合计 | 55 | 14 | 41 | 0 |
+
+这 55 项由 [cases.tsv](../java/cases.tsv) 中的 10 项零参数入口和 [fixed.tsv](../java/fixed.tsv) 中的全部 45 项定值查询组成。它们与日常回归重叠。例如 `ThreeWayCycle(53,3,38)` 可成环，换成 `53,3,39` 则无环。JPF 只验证给定的参数组合，符号域里其他输入的结论仍需单独验证。
+
+## 如何运行
+
+在仓库根目录执行下列命令。实测环境为 Windows x64、Temurin 17.0.20.1+1、Python 3 和 Git。请将同一套较新的 JDK 17 的 `java` 和 `javac` 放在 PATH 前面。JPF 使用 JDK 内部接口，在本机旧版 JDK 17.0.4.1 上因缺少 `JavaSecurityPropertiesAccess` 无法编译。
+
+```powershell
+git clone --no-checkout --single-branch --branch java-17 https://github.com/javapathfinder/jpf-core.git build/jpf-java17
+.\gradlew.bat :analyzer:installDist
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17
+```
+
+已有含[固定提交](https://github.com/javapathfinder/jpf-core/tree/6964d9b27065a778b988ebf619e8c66b9a797ec5)的仓库时可复用。脚本从 Git 对象提取并编译该版本的 JPF，仅在临时目录内生成配置。默认结果目录为 `analyzer/build/benchmarks/jpf/`，包含 `results.tsv`、`jpf.log` 和 `taie.log`。可用 `--out` 改路径，用 `--timeout` 调整每套工具的批处理限时，默认 300 秒。
+
+## 判定方法和边界
+
+- [脚本](compare.py) 用 JDK 17 将被测类编译一次。两套工具读取同一份字节码。对于标量入口，JPF 通过临时生成的 `main(String[])` 解析整数并直接调用被测方法，Tai-e 通过 `--input` 绑定相同整数。[批处理入口](Batch.java) 在两个独立的 JVM 中分别调用两套工具的命令行入口。另以逐条启动 JVM 的方式核对过，结果表逐字节相同。
+- JPF 使用默认深度优先搜索。只认 `NotDeadlockedProperty` 报告的死锁。判无环要求搜索完成、有终止状态、无错误且没有触及搜索限制。异常、超时和报告不完整均使核验失败。Tai-e 保持默认界限，阳性还核对输入、等待环长度与重放标记。任何未知或不一致都会令脚本以非零状态退出。
+- JPF 检查全局无法推进的死锁，Tai-e 搜索局部循环等待。这里选取的有限程序中，环外线程可以结束或最终阻塞，所有给定输入都在默认展开界限内。表中将 JPF 正常搜索完成且无死锁统一记录为 `NO_DEADLOCK_WITHIN_BOUNDS`，以便比较这批特定输入。

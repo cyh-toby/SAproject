@@ -9,6 +9,7 @@ import pascal.taie.ir.exp.ArrayLengthExp;
 import pascal.taie.ir.exp.BinaryExp;
 import pascal.taie.ir.exp.ComparisonExp;
 import pascal.taie.ir.exp.NegExp;
+import pascal.taie.ir.exp.NullLiteral;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.AssignLiteral;
 import pascal.taie.ir.stmt.Binary;
@@ -65,6 +66,9 @@ final class JavaFrame {
     }
 
     Object value(Var v) {
+        // Tai-e uses a synthetic constant for ifnull/ifnonnull and null
+        // arguments. It need not have a preceding AssignLiteral in this frame.
+        if (v.isConst() && v.getConstValue() instanceof NullLiteral) return Null.VALUE;
         var result = locals.get(v);
         if (result == null) throw unsupported("unbound Java local " + v);
         return result;

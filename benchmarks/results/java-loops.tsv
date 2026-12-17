@@ -1,0 +1,3 @@
+mode	exact_traces	unknown_traces	smt_deadlock	smt_no_cycle	smt_unknown
+raw	22610	3360	2726	504	480
+marked	25970	0	3046	664	0

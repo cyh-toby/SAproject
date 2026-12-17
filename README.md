@@ -76,45 +76,7 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 
 独立命令的 `--input` 按从 0 开始的下标固定部分或全部参数。上面第一条分析只给出 `x`，求解器补出 `y=-31`。第二条将 `y` 固定为 `-30`，结果为 `NO_DEADLOCK_WITHIN_BOUNDS`。
 
-## 早期 Sync 模型
-
-保留了早期 `Sync` 模型和符号输入测试，便于构造与 Java 监视器语义不同的不可重入锁实验。运行 `.\gradlew.bat check demoSync` 即可查看。
-
-`check` 运行测试，`demoSync` 单独编译 [Demo.java](analyzer/src/subjects/java/Demo.java)，随后分析 `<Demo: void main(int)>`。这是普通静态方法，Tai-e 的 `main class was not given` 提示不影响加载。下面是一次运行的输出节选。
-
-```text
-DEADLOCK  <Demo: void main(int)>
-MAX_CALL_DEPTH=4  MAX_TOTAL_LOOP_ITERATIONS=4  MAX_THREAD_DEPTH=3  MAX_THREADS=16
-Input: x=1  H=0  replay OK
-  -2  T0  REQUIRE(1)  <Demo: void main(int)>:19 ir=1
-  -1  T0  CREATE(T1) <Demo: void worker(int)> args=[1]  <Demo: void main(int)>:20 ir=3
-   H  T0  JOIN(T1)  <Demo: void main(int)>:21 ir=4  -> T1
-   H  T1  REQUIRE(1)  <Demo: void worker(int)>:13 ir=3  -> T0 acquired at <Demo: void main(int)>:19 ir=1
-Cycle: T0 --join--> T1 --lock 1--> T0
-```
-
-这里 `T0` 拿到锁 1 后创建了 `T1`。当 `x > 0` 时，子线程必须先拿到锁 1 才能结束，父线程又要等子线程结束才会解锁。负序号表示已完成事件，`H` 标记尚未成功的请求。求解器也可能给出其他正整数。
-
-### 命令行
-
-一次构建后可以直接运行脚本。下列命令依次检查字节码、固定输入使 J1 无环、寻找反向锁序死锁，以及触发共享数据的覆盖提示。
-
-```powershell
-.\gradlew.bat installDist :analyzer:compileSubjectsJava
-$cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
-$classes = 'analyzer\build\classes\java\subjects'
-
-& $cli inspect $classes '<Demo: void main(int)>'
-& $cli analyze $classes '<Demo: void main(int)>' --input 0=0
-& $cli analyze $classes '<Locks: void l1Opposite(int)>'
-& $cli analyze $classes '<Scenarios: void mutable(int)>'
-```
-
-也可以直接使用 Gradle。以下例子中，父子线程分别进入循环体 3 次和 2 次。将全局预算从默认的 4 提升到 5，才可见混合等待环。
-
-```powershell
-.\gradlew.bat :analyzer:run --args="analyze analyzer/build/classes/java/subjects '<Scenarios: void combined(int)>' --input 0=2 --max-iterations 5"
-```
+### 分析选项
 
 | 选项 | 默认值 | 含义 |
 |---|---|---|
@@ -134,33 +96,20 @@ $classes = 'analyzer\build\classes\java\subjects'
 
 `Potential CUT` 列出静态展开的截断位置和路径条件。它可能位于未选中的分支。超出调用、循环或线程深度的边不能继续执行；生成名额造成的可达遗漏会影响否定结论。
 
-## 编写自定义 Sync 模型
-
-1. 参考 [Demo.java](analyzer/src/subjects/java/Demo.java) 声明 `Sync` 及其 `Target` 接口。允许带包名的 `Sync`。四个 `static native` 方法仅用作分析标记，无需编写原生实现。不要直接执行样例。
-2. 用 `javac -g --release 17 -encoding UTF-8 -d classes Demo.java` 编译。将所有待分析类置于同一个类目录；保留调试信息有助于定位源码。
-3. 运行 `& $cli analyze classes '<Demo: void main(int)>'`。入口和普通被调方法使用静态方法，参数为 `int` 或 `boolean`，返回 `void`、`int` 或 `boolean`。重编译后重新启动命令。
-
-| 原语 | 建模语义 |
-|---|---|
-| `Sync.lock_require(int)` | 按锁号申请独占、不可重入的锁。同一线程重复申请可自锁 |
-| `Sync.lock_release(int)` | 只有当前持有者可释放。不同锁允许非栈式释放 |
-| `Sync.thread_create(Sync.Target,int)` | 由静态方法引用或可解析的静态 Lambda 异步启动线程，返回唯一句柄 |
-| `Sync.thread_join(int)` | 等待句柄对应的线程结束。句柄可复制、传参和按分支合并，不能伪造 |
-
-普通计算使用 Java 32 位整数语义，包括溢出、移位和有符号除余。循环按字节码中能恢复的自然循环计数。编译器完全消除的源代码循环无法从类文件还原，检测到的歧义或不可约控制流按未支持处理。当前保守处理字段与数组访问、异常处理器、类初始化、动态派发和原生 Java 并发 API。模型没有超时等待、中断或线程结束时的隐式解锁。
-
 ## 基准与验证
 
-[基准说明](benchmarks/README.md)和[实测结果](benchmarks/RESULTS.md)区分上游 Java 程序、按同步协议重写的 `Sync` 模型和自建用例。以下任务分别检查调度与循环预算。
+[原生 Java 基准](benchmarks/README.md)包含手写正反例、从 JaConTeBe 提取的锁协议、自动生成的线程交错和循环边界实验。全部使用 Java 的线程和锁。可以先尝试[同一对象重入后持锁等待](benchmarks/java/CounterReentry.java)及其[解锁后再等待的对照](benchmarks/java/CounterRelease.java)。
 
 ```powershell
+.\gradlew.bat check
 .\gradlew.bat :analyzer:benchmark
-.\gradlew.bat :analyzer:loopBenchmark -PloopMode=none
+.\gradlew.bat :analyzer:loopBenchmark
+python -B benchmarks/summarize.py --loops raw
 ```
 
-调度任务用独立交错搜索检查公开模式、对照组和生成程序。循环任务用 JVM 记录对照固定输入与符号展开的事件轨迹，改用 `-PloopMode=all` 可逐点求解。数据写入 `analyzer/build/benchmarks/`。
+生成的独立 Java 源码和逐项结果在 `analyzer/build/benchmarks/java/`。调度结果与独立交错穷举器比较。另有 [JPF 差分实验](benchmarks/jpf/README.md)、[上游 Java 源码记录](benchmarks/JAVA.md)和 [JaConTeBe 适配结果](benchmarks/jacontebe/README.md)。循环任务比较 JVM 参考轨迹和静态展开，可用 `-PmarkLoops=true` 检查字节码无法恢复的循环边界。
 
-若预算按源码入体次数定义，建议用 [MarkLoops](benchmarks/README.md#有源码时如何消除歧义) 从完整源码另行编译。它可以区分共享回边的嵌套循环，也能保留必定 `break` 的首次入体。默认的纯字节码分析仍有不可恢复的边界。
+早期的 [Sync 模型和命令](benchmarks/LEGACY.md)保留在独立的归档任务中。它假设锁不可重入，结论仅适用于该模型。
 
 ## 代码组织
 

@@ -1,142 +1,128 @@
-"""Check completed benchmark matrices and produce small, reviewable TSV snapshots."""
-
+"""Validate native Java benchmark output and export deterministic result tables."""
 import argparse
 import csv
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "analyzer/build/benchmarks"
-POS, NEG, UNKNOWN = "DEADLOCK", "NO_DEADLOCK_WITHIN_BOUNDS", "UNKNOWN"
+HERE = Path(__file__).resolve().parent
+BUILD = HERE.parent / "analyzer/build/benchmarks"
+DEAD, CLEAR, GAP = "DEADLOCK", "NO_DEADLOCK_WITHIN_BOUNDS", "UNKNOWN"
 
 
 def read(path):
-    with path.open(encoding="utf-8", newline="") as f:
-        yield from csv.DictReader(f, delimiter="\t")
+    with path.open(encoding="utf-8", newline="") as stream:
+        yield from csv.DictReader(stream, delimiter="\t")
 
 
-def write(path, fields, rows):
-    with path.open("w", encoding="utf-8", newline="") as f:
-        out = csv.writer(f, delimiter="\t", lineterminator="\n")
-        out.writerow(fields.split())
-        for row in rows:
-            out.writerow(["-" if v == "" else v for v in row])
+def write(path, header, rows):
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        out = csv.writer(stream, delimiter="\t", lineterminator="\n")
+        out.writerow(header.split())
+        out.writerows(rows)
 
 
-def require(condition, description):
+def check(condition, message):
     if not condition:
-        raise ValueError(description)
+        raise ValueError(str(message))
 
 
-def schedules(src, out, extra):
-    specs = {(r["origin"], r["method"], r["input"]): int(r["cycle"])
-             for r in read(ROOT / "benchmarks/catalog.tsv")}
-    keys = set(specs)
-    keys.update((group, method, "symbolic") for group, method, x in specs
-                if method in ("relay", "adjacent", "switched", "incompatible", "stripes", "neighbors"))
-    named = []
-    for r in read(src / "catalog.tsv"):
-        key = r["origin"], r["method"], r["input"]
-        keys.remove(key)
-        size = int(r["cycle_size"] or 0)
-        require(r["expected"] == r["actual"] == (POS if size else NEG), key)
-        require(key not in specs or specs[key] == size, key)
-        named.append([*key, r["expected"], r["actual"], r["checked_states"], r["threads"],
-                      r["events"], r["witness_input"], size])
-    require(not keys, f"Missing named probes: {keys}")
-    write(out / "named.tsv", "origin method input expected actual states threads events witness_input cycle_size",
-          sorted(named))
-
-    groups = defaultdict(Counter)
-    entries = set()
-    for r in read(src / "schedules.tsv"):
-        key = r["entry"]
-        require(key not in entries and r["verified"] == "true" and not r["reason"], key)
-        entries.add(key)
-        require(r["expected"] == r["actual"] and r["actual"] in (POS, NEG), key)
-        require((r["actual"] == POS) == bool(r["cycle_size"]), key)
-        stats = groups[r["family"]]
-        stats[r["actual"]] += 1
-        stats["states"] += int(r["states"])
-        for arm in ("le0", "gt0"):
-            expected = r[arm + "_expected"]
-            require(expected == r[arm + "_actual"], key)
-            if r["family"] == "guard":
-                require(expected in (POS, NEG), key)
-                stats["fixed_" + expected] += 1
-    require(sum(g[POS] + g[NEG] for f, g in groups.items() if f != "random") == 1186,
-            "Missing systematically generated cases")
-    require(len(entries) == 1186 + extra, f"Expected {extra} additional random cases")
-    groups["total"] = sum(groups.values(), Counter())
-    write(out / "schedules.tsv", "family entries deadlock no_cycle states extra_fixed_deadlock extra_fixed_no_cycle",
-          ([name, g[POS] + g[NEG], g[POS], g[NEG], g["states"], g["fixed_" + POS], g["fixed_" + NEG]]
-           for name, g in sorted(groups.items())))
+def validate_manifest(group, actual):
+    planned = {}
+    for filename in ("cases.tsv", "fixed.tsv"):
+        for row in read(HERE / group / filename):
+            key = row["class"], row["inputs"] if filename == "fixed.tsv" else "entry"
+            check(key not in planned, key)
+            planned[key] = row
+    check(set(actual) == set(planned), (group, set(actual) ^ set(planned)))
+    for key, row in actual.items():
+        label = planned[key]
+        check((row["expected"], row["cycle"]) == (label["expected"], label["cycle"]), key)
+        values = label.get("inputs", "-")
+        if values != "-" and row["actual"] == DEAD:
+            check(values == row["inputs"], key)
 
 
-def loops(paths, out):
-    table = defaultdict(Counter)
-    reference = {}
-    before = {}
-    changes = defaultdict(Counter)
-    errors = {}
-    matrix = {(f"p{i:03}", str(x), str(b)) for i in range(371) for x in range(-3, 7) for b in range(7)}
-    for name, path in paths.items():
-        todo = matrix.copy()
-        for r in read(path):
-            key = r["method"], r["x"], r["budget"]
+def compare_schedules(out, extra):
+    counts = defaultdict(Counter)
+    for group in ("java", "jacontebe", "generated"):
+        queries = {}
+        for row in read(BUILD / "java" / (group + ".tsv")):
+            name, family = row["class"], row["family"]
+            key = name, row["query"]
+            check(key not in queries and row["verified"] == "true" and not row["reason"], key)
+            check(row["actual"] == row["expected"] and row["actual"] in (DEAD, CLEAR), key)
+            check((row["actual"] == DEAD) == (int(row["cycle"]) > 0), key)
+            check(int(row["paths"]) > 0, key)
+            queries[key] = row
+            kind = "entry" if key[1] == "entry" else "fixed"
+            counts[group, family][kind, row["actual"]] += 1
+            if group == "generated":
+                check(int(row["states"]) > 0, key)
+                if kind == "entry":
+                    counts[group, family]["states"] += int(row["states"])
+                elif row["actual"] == DEAD:
+                    check(row["inputs"] == key[1], key)
+        if group != "generated":
+            validate_manifest(group, queries)
+            continue
+        # Every conditional entry has one fixed check for each feasible truth assignment.
+        by_name = defaultdict(list)
+        for (name, query), row in queries.items():
+            if query != "entry":
+                by_name[name].append(row)
+        entries = {name: row for (name, q), row in queries.items() if q == "entry"}
+        check(len(entries) == 1454 + extra and len(queries) == 2248 + extra, "Incomplete generated corpus")
+        check(by_name.keys() <= entries.keys(), "Missing symbolic entry")
+        for name, row in entries.items():
+            parts = by_name[name]
+            family = row["family"]
+            expected = (2 if family == "guard" or family.endswith("-EXCLUSIVE") else
+                        4 if family.startswith(("pair-", "join-")) else 0)
+            check(len(parts) == expected, name)
+            if parts:
+                check(any(p["actual"] == DEAD for p in parts) == (row["actual"] == DEAD), name)
+                check(sum(int(p["states"]) for p in parts) == int(row["states"]), name)
+    counts["total", "all"] = sum(counts.values(), Counter())
+    write(out / "java-schedules.tsv",
+          "group family entries deadlock no_cycle fixed_deadlock fixed_no_cycle bfs_states",
+          ([*key, c["entry", DEAD] + c["entry", CLEAR], c["entry", DEAD], c["entry", CLEAR],
+            c["fixed", DEAD], c["fixed", CLEAR], c["states"]] for key, c in sorted(counts.items())))
+    print("Java entry and fixed-input queries:", counts["total", "all"])
+
+
+def compare_loops(out, modes):
+    table = []
+    for mode in modes:
+        todo = {(f"p{i}", x, b) for i in range(371) for x in range(-3, 7) for b in range(7)}
+        counts = Counter()
+        for row in read(BUILD / f"java-loops-{mode}-default/results.tsv"):
+            key = row["method"], int(row["x"]), int(row["budget"])
             todo.remove(key)
-            ground = r["jvm"], r["expected"]
-            require(reference.setdefault(key, ground) == ground, f"Changed JVM oracle for {key}")
-            expected, actual = r["expected"], r["solver"]
-            require(expected in (POS, NEG) and actual in (POS, NEG, UNKNOWN), f"Incomplete solver data {key}")
-            if actual == UNKNOWN:
-                result = "unknown"
-            elif actual == expected:
-                result = "match"
+            same = row["comparison"] == "match"
+            check(same or (mode == "raw" and row["comparison"] == "unknown"), key)
+            check(row["fixed"] == row["symbolic"], key)
+            check(row["fixed"] == row["jvm"] if same else "?" in row["fixed"], key)
+            counts[row["comparison"]] += 1
+            expected = DEAD if "J" in row["jvm"] else CLEAR
+            check(row["expected"] == expected, key)
+            if key[2] == 4:
+                check(row["actual"] == (expected if same else GAP), key)
+                counts[row["actual"]] += 1
             else:
-                result = "false_positive" if actual == POS else "false_negative"
-            require(result == r["verdict"], key)
-            if name != "baseline":
-                require(result == "match" or (name == "raw" and result == "unknown"), (name, key, result))
-                for field in ("fixed", "symbolic"):
-                    require((r[field] == r["jvm"] and r[field + "_diff"] == "exact") or
-                            (result == "unknown" and r[field + "_diff"] == "unknown"), (name, key, field))
-            for b in (r["budget"], "all"):
-                g = table[name, b]
-                g[expected, actual] += 1
-                g["fixed"] += int(r["fixed"] == r["jvm"])
-                g["symbolic"] += int(r["symbolic"] == r["jvm"])
-                if name == "raw" and before:
-                    changes[b][before[key], result] += 1
-            if name == "baseline":
-                before[key] = result
-                if result.startswith("false") and r["budget"] == "4":
-                    errors[key] = [*key, r["jvm"], r["fixed"], expected]
-            if key in errors:
-                errors[key].append(actual)
-        require(not todo, f"{name} is missing {len(todo)} points")
-    write(out / "loops.tsv", "version budget tp tn fp fn unknown_positive unknown_negative exact_fixed exact_symbolic",
-          ([name, b, g[POS, POS], g[NEG, NEG], g[NEG, POS], g[POS, NEG], g[POS, UNKNOWN],
-            g[NEG, UNKNOWN], g["fixed"], g["symbolic"]] for (name, b), g in sorted(table.items())))
-    if before:
-        write(out / "transitions.tsv", "budget baseline raw_correct raw_unknown",
-              ([b, prev, g[prev, "match"], g[prev, "unknown"]] for b, g in sorted(changes.items())
-               for prev in ("match", "false_positive", "false_negative", "unknown")))
-        write(out / "errors-budget4.tsv", "method x budget jvm baseline_trace expected baseline raw marked",
-              sorted(errors.values()))
+                check(row["actual"] == "-", key)
+        check(not todo, f"Missing {len(todo)} {mode} points")
+        table.append([mode, counts["match"], counts["unknown"], counts[DEAD], counts[CLEAR], counts[GAP]])
+    write(out / "java-loops.tsv", "mode exact_traces unknown_traces smt_deadlock smt_no_cycle smt_unknown", table)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--schedules", type=Path, default=RESULTS / "schedules")
-    parser.add_argument("--extra", type=int, default=128, help="Expected random suffix size (benchExtra)")
-    parser.add_argument("--baseline", type=Path, help="Optional pre-fix loop results.tsv")
-    parser.add_argument("--raw", type=Path, default=RESULTS / "loops-raw-all/results.tsv")
-    parser.add_argument("--marked", type=Path, default=RESULTS / "loops-marked-all/results.tsv")
-    parser.add_argument("--out", type=Path, default=RESULTS / "summary")
+    parser.add_argument("--out", type=Path, default=BUILD / "java-summary")
+    parser.add_argument("--extra", type=int, default=128, help="Random suffix length from -PbenchExtra")
+    parser.add_argument("--loops", nargs="+", choices=["raw", "marked"])
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    schedules(args.schedules, args.out, args.extra)
-    sources = {"baseline": args.baseline} if args.baseline else {}
-    loops({**sources, "raw": args.raw, "marked": args.marked}, args.out)
-    print("Checked benchmark tables in", args.out)
+    compare_schedules(args.out, args.extra)
+    if args.loops:
+        compare_loops(args.out, args.loops)
+    print("Checked tables in", args.out)

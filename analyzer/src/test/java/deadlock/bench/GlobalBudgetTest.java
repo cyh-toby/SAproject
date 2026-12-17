@@ -6,6 +6,8 @@ import deadlock.model.Bounds;
 import deadlock.model.Candidate.Step;
 import deadlock.model.Program;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -22,13 +24,11 @@ import static deadlock.Analyzer.Status.NO_DEADLOCK_WITHIN_BOUNDS;
 import static deadlock.model.Event.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Closed-form minimum prefix costs, independent of the extracted CFG and solver. */
-class GlobalBudgetTest {
-    private static Program mixed;
-    private static Program pair;
-
+/** Archived model for comparison with the Java implementation. */
+@Tag("legacy-benchmark")
+class GlobalBudgetTest extends BudgetAssertions {
     @BeforeAll
-    static void compile(@TempDir Path classes) throws IOException {
+    void compile(@TempDir Path classes) throws IOException {
         var source = Files.writeString(classes.resolve("Budget.java"), """
                 class Sync {
                     interface Target { void run(int x); }
@@ -81,6 +81,13 @@ class GlobalBudgetTest {
         mixed = TaiEFrontend.load(classes, "<Budget: void mixed(int,int,int)>");
         pair = TaiEFrontend.load(classes, "<Budget: void pair(int,int)>");
     }
+}
+
+/** Closed-form minimum prefix costs, independent of the extracted CFG and solver. */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+abstract class BudgetAssertions {
+    Program mixed;
+    Program pair;
 
     private static long iterations(List<Step> prefix, int tid) {
         return prefix.stream().filter(s -> s.tid() == tid && s.kind() == ITER).count();
@@ -116,7 +123,9 @@ class GlobalBudgetTest {
         var cycle = result.witness().cycle();
         assertEquals(2, cycle.size());
         assertTrue(cycle.stream().anyMatch(s -> s.kind() == JOIN && s.arg() == children.get(2)));
-        assertTrue(cycle.stream().anyMatch(s -> s.kind() == REQUIRE && s.arg() == 7 && s.tid() == children.get(2)));
+        int gate = prefix.stream().filter(s -> s.kind() == REQUIRE && s.tid() == 0)
+                .findFirst().orElseThrow().arg();
+        assertTrue(cycle.stream().anyMatch(s -> s.kind() == REQUIRE && s.arg() == gate && s.tid() == children.get(2)));
     }
 
     @ParameterizedTest

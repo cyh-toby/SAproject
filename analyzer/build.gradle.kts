@@ -98,22 +98,33 @@ tasks.processTestResources {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    inputs.dir(subjectClasses)
+    if (name != "benchmark") inputs.dir(subjectClasses)
     inputs.dir(nativeDir)
-    systemProperty("subjects.dir", subjectClasses.get().asFile.absolutePath)
+    inputs.files(rootProject.fileTree("benchmarks") {
+        include("java/*.java", "java/*.tsv", "contexts/*.java",
+            "jacontebe/java/*.java", "jacontebe/cases.tsv", "jacontebe/fixed.tsv")
+    })
+    systemProperty("benchmarks.dir", rootProject.file("benchmarks").absolutePath)
+    if (name != "benchmark") systemProperty("subjects.dir", subjectClasses.get().asFile.absolutePath)
     inputs.dir(file("src/test/pku"))
     systemProperty("pku.dir", file("src/test/pku").absolutePath)
     systemProperty("java.library.path", nativeDir.absolutePath)
 }
 
-// The ordinary test task runs all named cases and a small generated sample.
-tasks.register<Test>("benchmark") {
+// check runs a small native sample. The historical protocol benchmarks are opt-in.
+tasks.test {
+    useJUnitPlatform { excludeTags("legacy-benchmark") }
+}
+
+fun registerBenchmark(name: String, legacy: Boolean) = tasks.register<Test>(name) {
     group = "verification"
-    description = "Compare published patterns and generated schedules with an exhaustive oracle."
+    description = if (legacy) "Run the archived Sync schedule benchmarks." else
+        "Analyze ordinary Java programs and compare their schedules with exhaustive search."
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
-    useJUnitPlatform { includeTags("benchmark") }
-    val results = layout.buildDirectory.dir("benchmarks/schedules")
+    useJUnitPlatform { includeTags(if (legacy) "legacy-benchmark" else "benchmark") }
+    maxHeapSize = "1536m"
+    val results = layout.buildDirectory.dir(if (legacy) "benchmarks/schedules" else "benchmarks/java")
     outputs.dir(results)
     outputs.upToDateWhen { false }
     systemProperty("deadlock.bench.full", "true")
@@ -122,6 +133,9 @@ tasks.register<Test>("benchmark") {
     systemProperty("deadlock.bench.seed", providers.gradleProperty("benchSeed").getOrElse("0x5a17"))
     shouldRunAfter(tasks.test)
 }
+
+registerBenchmark("benchmark", false)
+registerBenchmark("legacyBenchmark", true)
 
 tasks.withType<JavaExec>().configureEach {
     workingDir(rootProject.projectDir)
@@ -138,18 +152,22 @@ dependencies {
     testImplementation(loopBench.output)
 }
 
-tasks.register<JavaExec>("loopBenchmark") {
+fun registerLoopBenchmark(name: String, legacy: Boolean) = tasks.register<JavaExec>(name) {
     group = "verification"
     description = "Check bounded loop traces against instrumented JVM execution."
     classpath = loopBench.runtimeClasspath
-    mainClass.set("LoopBenchmark")
+    mainClass.set(if (legacy) "LoopBenchmark" else "JavaLoopBenchmark")
     val mode = providers.gradleProperty("loopMode").getOrElse("default")
     val source = if (providers.gradleProperty("markLoops").getOrElse("false").toBooleanStrict()) "marked" else "raw"
     require(mode in listOf("none", "default", "all"))
-    val results = layout.buildDirectory.dir("benchmarks/loops-$source-$mode")
+    val prefix = if (legacy) "loops" else "java-loops"
+    val results = layout.buildDirectory.dir("benchmarks/$prefix-$source-$mode")
     args(mode, results.get().asFile.absolutePath, source)
     maxHeapSize = "512m"
 }
+
+registerLoopBenchmark("loopBenchmark", false)
+registerLoopBenchmark("legacyLoopBenchmark", true)
 
 tasks.register<JavaExec>("demo") {
     group = "application"
