@@ -34,6 +34,16 @@ python benchmarks/probe.py --jd build/java-deadlocks --jpf build/jpf-core --lab-
 
 [脚本](probe.py) 使用 `-a "deadlock=max-iterations:12;arg-count:0"`，对特殊入口改用 `-a "deadlock=max-iterations:12;entry:m4"`，并校验实际入口、预算和阳性重放。生成文件位于 `analyzer/build/benchmarks/java-upstream.tsv`。只想试用检测器时，直接使用[项目自带的输入](../analyzer/src/test/pku/)即可。
 
+## 共享版复测
+
+对上面的 15 个原始入口使用相同源码、预算和命令行设置，在 `probe.py` 命令末尾附加 `--shared` 可以改用 `-a deadlock-shared`。
+
+```powershell
+python -B benchmarks/probe.py --jd build/java-deadlocks --jpf build/jpf-core --lab-jar analyzer/build/tai-e-deadlock.jar --max-iterations 12 --shared
+```
+
+本次生成的 `analyzer/build/benchmarks/shared-java-upstream.tsv` 与[原版记录](results/java-upstream.tsv)逐字节一致，含 11 个可重放的等待环和 4 个界内无环。六席 DiningPhil 用静态字段存放人数，共享版在没有并发改写时传播其初始化值。这组是兼容性复测。针对共享状态本身的差分结果见[专项验证](shared/README.md)。
+
 ## 从原版 DiningPhil 求出触发输入
 
 另做一项独立实验。对同一版本的 `DiningPhil.java` 只指定有一个命令行参数，让程序通过 `Integer.parseInt(args[0])` 读取哲学家人数。采用默认全局循环预算 4，SMT 求得 **`args[0]=2`**。两次入体分配餐叉，另两次创建线程。两个线程可以各自持有左叉并等待对方的叉，报告给出两线程等待环且重放通过。固定输入为 1 时只有一个线程，两次进入同一个监视器可重入，结果为界内无环。固定为 2 时再次得到两线程环。
@@ -49,4 +59,7 @@ $file = 'build/dining/src/examples/DiningPhil.java'
 & $cli analyze $file --arg-count 1
 & $cli analyze $file --arg-count 1 --input 0=1
 & $cli analyze $file --arg-count 1 --input 0=2
+& $cli analyze $file --shared --arg-count 1
 ```
+
+共享版同样求得 `args[0]=2`。它将线程启动前的标量赋值传播到建表循环和取叉下标，对引用数组的各个候选下标增量检查可行性。在默认循环预算下，这个例子从 35 个潜在线程、309 个事件缩减为 5 个潜在线程、68 个事件。潜在线程包含互斥分支，见证中只有两个哲学家进入等待环。

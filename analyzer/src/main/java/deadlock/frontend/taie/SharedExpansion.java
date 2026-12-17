@@ -1,0 +1,564 @@
+package deadlock.frontend.taie;
+
+import deadlock.model.Bounds;
+import deadlock.model.Event;
+import deadlock.model.EventGraph;
+import deadlock.model.Expr;
+import deadlock.model.Program;
+import deadlock.model.SharedGraph;
+import deadlock.model.SourceSite;
+import pascal.taie.World;
+import pascal.taie.analysis.graph.cfg.CFGEdge;
+import pascal.taie.ir.exp.NewArray;
+import pascal.taie.ir.stmt.*;
+import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.Modifier;
+import pascal.taie.language.type.ArrayType;
+import pascal.taie.language.type.ReferenceType;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import static deadlock.frontend.taie.JavaHeap.*;
+import static deadlock.model.Event.Kind.*;
+import static deadlock.model.Expr.*;
+import static deadlock.model.Expr.Op.*;
+
+/**
+ * Compile bounded Java control flow into one guarded graph, without a seed
+ * model, a thread interleaving, or a Cartesian product of thread paths.
+ * Only the optional shared pass uses this compiler. Dispatch, monitor depth,
+ * object identities and supported JDK calls use the ordinary Java semantics.
+ */
+final class SharedExpansion extends JavaExpansion {
+    private final Program.ExpansionCheck check;
+    private final boolean foldInitial;
+    private final Set<String> folded = new HashSet<>();
+    private final Set<String> modified = new HashSet<>();
+    private final Map<Integer, SharedGraph.Location> locations = new HashMap<>();
+    private final Map<Integer, Ref> lateJoins = new HashMap<>();
+    private int nextRead;
+    private int merges;
+    private int steps;
+
+    SharedExpansion(Map<String, JMethod> methods, Bounds bounds, Program.ExpansionCheck check) {
+        this(methods, bounds, check, true);
+    }
+
+    private SharedExpansion(Map<String, JMethod> methods, Bounds bounds, Program.ExpansionCheck check,
+                            boolean foldInitial) {
+        super(methods, bounds, List.of());
+        this.check = check;
+        this.foldInitial = foldInitial;
+    }
+
+    SharedGraph compile(JMethod entry, JavaParameters parameters, Map<Integer, Integer> fixed) {
+        try {
+            return expandAll(entry, parameters, fixed);
+        } catch (Invalidated ignored) {
+            // No part of the speculative graph (including thread identities)
+            // can be kept. The second pass does not speculate. Both passes
+            // use the same deadline and neither has asserted solver constraints.
+            return new SharedExpansion(methods, bounds, check, false).expandAll(entry, parameters, fixed);
+        }
+    }
+
+    private SharedGraph expandAll(JMethod entry, JavaParameters parameters, Map<Integer, Integer> fixed) {
+        nextRead = parameters.inputs().size();
+        var args = parameters.arguments(heap, entry, fixed);
+        var main = heap.allocate(World.get().getTypeSystem().getClassType("java.lang.Thread"), 0);
+        tasks.add(new GuardedTask(null, main, new Target(entry, null, args), new SharedHeap()));
+        for (int i = 0; i < tasks.size(); i++) tasks.get(i).expand();
+        var descriptions = tasks.stream().map(t -> new EventGraph.ThreadInstance(t.tid, t.parent,
+                t.target == null ? "<java.lang.Thread: void run()>" : t.target.method().getSignature(),
+                List.of())).toList();
+        var graph = new EventGraph(parameters.inputs(), events, tasks.size(), descriptions, true);
+        var targets = new HashMap<Integer, List<Integer>>();
+        lateJoins.forEach((key, receiver) -> targets.put(key, tasks.stream()
+                .filter(t -> t.thread == receiver).map(t -> t.tid).toList()));
+        return new SharedGraph(graph, nextRead - parameters.inputs().size(), locations, targets, 0, merges);
+    }
+
+    private record Context(int iterations, Map<Integer, Integer> holds, Map<Ref, Integer> handles,
+                           SharedHeap memory, Set<String> initialized) {}
+
+    private record Arm(Expr guard, Context state, Object value, SourceSite site) {}
+    private record Pending(JavaFrame frame, Expr guard, Context state) {}
+    private record Position(int iterations, int index, int entries) {}
+
+    private static final class Invalidated extends RuntimeException {
+        Invalidated() { super(null, null, false, false); }
+    }
+
+    /** Non-scalar return alternatives resume the caller with separate continuations. */
+    private static final class Alternatives extends RuntimeException {
+        final List<Arm> arms;
+        Alternatives(List<Arm> arms) {
+            super(null, null, false, false);
+            this.arms = arms;
+        }
+    }
+
+    private static Expr union(Expr a, Expr b) {
+        if (a.op() == LAND && b.op() == LAND && a.args().get(0) == b.args().get(0)
+                && or(a.args().get(1), b.args().get(1)) == ONE) return a.args().get(0);
+        return or(a, b);
+    }
+
+    private static Object merge(Expr pick, Object a, Object b) {
+        if (a == b) return a;
+        if (a instanceof Expr x && b instanceof Expr y) {
+            if (x.op() == CONST && y.op() == CONST && x.value() == y.value()) return x;
+            return of(ITE, pick, x, y);
+        }
+        throw new IllegalStateException("Incompatible merge");
+    }
+
+    private static boolean compatible(Object a, Object b) {
+        return a == b || (a instanceof Expr && b instanceof Expr);
+    }
+
+    private final class GuardedTask extends Task {
+        private SharedHeap memory;
+        private final Set<String> atBirth;
+        private Expr guard = ONE;
+
+        GuardedTask(GuardedTask parent, Ref thread, Target target, SharedHeap memory) {
+            super(parent, thread, target);
+            this.memory = memory;
+            atBirth = Set.copyOf(initialized);
+        }
+
+        private final JavaDecisions conditions = new JavaDecisions(List.of()) {
+            @Override void require(Expr condition, String reason) {
+                if (condition == ONE) return;
+                if (condition == ZERO) throw unsupported(reason);
+                cut(and(GuardedTask.this.guard, not(condition)), true, reason);
+                GuardedTask.this.guard = and(GuardedTask.this.guard, condition);
+                if (GuardedTask.this.guard == ZERO) throw new Truncated();
+            }
+
+            @Override boolean test(Expr predicate) {
+                if (predicate.op() != CONST) throw unsupported("unhandled symbolic choice");
+                return predicate.value() != 0;
+            }
+        };
+
+        private Context snapshot() {
+            return new Context(iterations, Map.copyOf(holds), Map.copyOf(handles), memory, Set.copyOf(initialized));
+        }
+
+        private void restore(Context state, Expr path) {
+            iterations = state.iterations;
+            holds.clear();
+            holds.putAll(state.holds);
+            handles.clear();
+            handles.putAll(state.handles);
+            memory = state.memory;
+            initialized.clear();
+            initialized.addAll(state.initialized);
+            guard = path;
+        }
+
+        @Override void expand() {
+            initialized.clear();
+            initialized.addAll(atBirth);
+            site = new SourceSite(target == null ? "<java.lang.Thread: void run()>" : target.method().getSignature(),
+                    -1, -1, List.of(), 0);
+            try {
+                if (target == null) emit(EXIT, 0);
+                else for (var arm : visit(target, List.of())) {
+                    site = arm.site;
+                    guard = arm.guard;
+                    emit(EXIT, 0);
+                }
+            } catch (UnsupportedOperationException e) {
+                cut(guard, true, e.getMessage());
+            } catch (Truncated ignored) {
+                // The reason was already emitted at the precise call or loop boundary.
+            }
+        }
+
+        @Override void emit(Event.Kind kind, int arg) {
+            events.add(new Event(events.size(), tid, kind, site, guard, constant(arg), false, ""));
+        }
+
+        private void cut(Expr at, boolean unknown, String reason) {
+            if (at != ZERO) events.add(new Event(events.size(), tid, CUT, site, at, ZERO, unknown, reason));
+        }
+
+        @Override void truncate(String reason) {
+            cut(guard, false, reason);
+            throw new Truncated();
+        }
+
+        private Expr access(String location, Expr index, Expr value) {
+            int id = events.size();
+            boolean read = value == null;
+            if (read) value = input(nextRead++);
+            locations.put(id, new SharedGraph.Location(location, index));
+            events.add(new Event(id, tid, read ? READ : WRITE, site, guard, value, false, ""));
+            return value;
+        }
+
+        @Override boolean parallel() { return tid != 0 || handles.size() > 1; }
+        @Override List<Integer> initializerContext() { return site.calls(); }
+
+        @Override void join(Ref receiver) {
+            if (handles.containsKey(receiver) || receiver.creator == tid) {
+                super.join(receiver);
+            } else {
+                // A sibling may be started AFTER this task's birth. Resolve
+                // its identity against the selected CREATE at join time.
+                lateJoins.put(-receiver.id, receiver);
+                emit(JOIN, -receiver.id);
+            }
+        }
+
+        @Override void bind(Ref t, Ref work) { memory = memory.bind(t, work); }
+        @Override Ref runnable(Ref t) { return memory.runnables.get(t); }
+
+        @Override void start(Ref child) {
+            if (initializing) throw unsupported("start during class initialization");
+            if (child.creator != tid || handles.containsKey(child)) throw unsupported("repeated or cross-thread start");
+            if (depth >= bounds.maxThreadDepth()) truncate("MAX_THREAD_DEPTH");
+            // Mutually exclusive CREATEs should not consume each other's budget.
+            // The solver enforces the global bound over the completed prefix.
+            if (handles.size() >= bounds.maxThreads()) throw unsupported("MAX_THREADS");
+            if (tasks.size() >= Math.max(256, bounds.maxThreads())) throw unsupported("thread expansion limit");
+            var work = worker(child);
+            memory = memory.publish(child);
+            var task = new GuardedTask(this, child, work, memory);
+            handles.put(child, task.tid);
+            tasks.add(task);
+            emit(CREATE, task.tid);
+        }
+
+        @Override Object execute(Target target, List<Integer> calls) {
+            Expr incoming = guard;
+            var ends = visit(target, calls);
+            if (ends.isEmpty()) throw new Truncated();
+            if (ends.size() > 1) {
+                if (initializing) {
+                    guard = incoming;
+                    throw unsupported("divergent class initialization");
+                }
+                throw new Alternatives(ends);
+            }
+            var end = ends.get(0);
+            restore(end.state, end.guard);
+            site = end.site;
+            return end.value;
+        }
+
+        private List<Arm> visit(Target target, List<Integer> calls) {
+            var method = methods.get(target.method().getSignature());
+            if (method == null || method.isAbstract() || method.isNative()) {
+                throw unsupported("Java call " + target.method());
+            }
+            if (calls.size() > bounds.maxCallDepth()) truncate("MAX_CALL_DEPTH");
+            if (method.isStatic()) initialize(method.getDeclaringClass());
+            var body = code.computeIfAbsent(method.getSignature(), k -> JavaFrame.Code.of(method));
+            var frame = new JavaFrame(body, target, calls, conditions);
+            Ref implicit = null;
+            if (Modifier.hasSynchronized(method.getModifiers())) {
+                site = frame.site(iterations);
+                implicit = method.isStatic() ? heap.classObject(method.getDeclaringClass().getType()) : ref(target.receiver());
+                monitor(implicit, true);
+            }
+            return new Flow(implicit).run(frame);
+        }
+
+        /** Work list local to this invocation. Non-mergeable heaps/refs remain disjoint. */
+        private final class Flow {
+            private final TreeMap<Position, List<Pending>> todo = new TreeMap<>(Comparator
+                    .comparingInt(Position::iterations).thenComparingInt(Position::index)
+                    .thenComparingInt(Position::entries));
+            private final List<Arm> ends = new ArrayList<>();
+            private final Ref implicit;
+
+            Flow(Ref implicit) { this.implicit = implicit; }
+
+            private void enqueue(JavaFrame frame, Expr path) {
+                if (path == ZERO) return;
+                var at = new Position(iterations, frame.stmt.getIndex(), frame.entries());
+                var waiting = todo.computeIfAbsent(at, k -> new ArrayList<>());
+                var state = snapshot();
+                for (int i = 0; i < waiting.size(); i++) {
+                    var p = waiting.get(i);
+                    if (!p.state.equals(state)) continue;
+                    var old = p.frame.locals;
+                    var next = frame.locals;
+                    if (old.entrySet().stream().anyMatch(e -> next.containsKey(e.getKey())
+                            && !compatible(e.getValue(), next.get(e.getKey())))) continue;
+                    // Bindings defined on just one edge cannot be used at a Java
+                    // definite-assignment join. Drop them instead of inventing values.
+                    old.keySet().retainAll(next.keySet());
+                    old.replaceAll((k, v) -> merge(path, next.get(k), v));
+                    waiting.set(i, new Pending(p.frame, union(p.guard, path), state));
+                    merges++;
+                    return;
+                }
+                waiting.add(new Pending(frame, path, state));
+            }
+
+            private void finish(Object result) {
+                var state = snapshot();
+                for (int i = 0; i < ends.size(); i++) {
+                    var p = ends.get(i);
+                    if (p.state.equals(state) && compatible(p.value, result) && (site.calls().size() > 0 || p.site.equals(site))) {
+                        ends.set(i, new Arm(union(p.guard, guard), state, merge(guard, result, p.value), site));
+                        merges++;
+                        return;
+                    }
+                }
+                ends.add(new Arm(guard, state, result, site));
+            }
+
+            List<Arm> run(JavaFrame first) {
+                enqueue(first, guard);
+                while (!todo.isEmpty()) {
+                    var batch = todo.pollFirstEntry();
+                    for (var p : batch.getValue()) {
+                        check.run();
+                        if (++steps > 200_000) throw new IllegalStateException("Shared Java instruction limit");
+                        restore(p.state, p.guard);
+                        var frame = p.frame;
+                        site = frame.site(iterations);
+                        try {
+                            for (int i = batch.getKey().entries; i > 0; i--) enterLoop();
+                            step(frame);
+                        } catch (Truncated ignored) {
+                            // Keep already compiled prefixes of this branch.
+                        } catch (UnsupportedOperationException e) {
+                            cut(guard, true, e.getMessage());
+                        }
+                    }
+                }
+                return ends;
+            }
+
+            private void fork(JavaFrame frame, Stmt destination, Expr path) {
+                if (path == ZERO) return;
+                var next = new JavaFrame(frame);
+                next.jump(destination);
+                enqueue(next, path);
+            }
+
+            private void step(JavaFrame frame) {
+                var stmt = frame.stmt;
+                if (stmt instanceof Return ret) {
+                    if (implicit != null) monitor(implicit, false);
+                    finish(ret.getValue() == null ? null : frame.value(ret.getValue()));
+                    return;
+                }
+                if (stmt instanceof If test) {
+                    Expr c = frame.binary(test.getCondition());
+                    for (var edge : frame.code.cfg().getOutEdgesOf(stmt)) {
+                        boolean yes = edge.getKind() == CFGEdge.Kind.IF_TRUE;
+                        fork(frame, edge.target(), and(guard, yes ? c : not(c)));
+                    }
+                    return;
+                }
+                if (stmt instanceof SwitchStmt select) {
+                    var key = integer(frame.value(select.getVar()));
+                    var other = guard;
+                    for (var choice : select.getCaseTargets()) {
+                        Expr test = of(EQ, key, constant(choice.first()));
+                        fork(frame, choice.second(), and(guard, test));
+                        other = and(other, not(test));
+                    }
+                    fork(frame, select.getDefaultTarget(), other);
+                    return;
+                }
+                if (stmt instanceof Monitor m) {
+                    monitor(ref(frame.value(m.getObjectRef())), m.isEnter());
+                } else if (stmt instanceof New n) {
+                    if (n.getRValue() instanceof NewArray a) {
+                        var length = integer(frame.value(a.getLength()));
+                        conditions.require(of(GE, length, ZERO), "negative array size");
+                        frame.locals.put(n.getLValue(), heap.array(a.getType(), length, tid));
+                    } else frame.locals.put(n.getLValue(), allocate(frame, n));
+                } else if (stmt instanceof LoadField read) {
+                    loadField(frame, read);
+                } else if (stmt instanceof StoreField write) {
+                    storeField(frame, write);
+                } else if (stmt instanceof LoadArray read) {
+                    loadArray(frame, read);
+                    return;
+                } else if (stmt instanceof StoreArray write) {
+                    storeArray(frame, write);
+                } else if (stmt instanceof Invoke call) {
+                    SourceSite caller = site;
+                    try {
+                        Object result = invoke(frame, call);
+                        site = caller;
+                        bindResult(frame, call, result);
+                    } catch (Alternatives branches) {
+                        site = caller;
+                        for (var arm : branches.arms) {
+                            restore(arm.state, arm.guard);
+                            if (call.isDynamic()) {
+                                cut(guard, true, "branching callback in string concatenation");
+                                continue;
+                            }
+                            var next = new JavaFrame(frame);
+                            bindResult(next, call, arm.value);
+                            next.advance();
+                            enqueue(next, guard);
+                        }
+                        return;
+                    }
+                } else frame.local(heap, tid);
+                frame.advance();
+                enqueue(frame, guard);
+            }
+
+            private void bindResult(JavaFrame frame, Invoke call, Object value) {
+                if (call.getResult() != null) {
+                    if (value == null) throw unsupported("missing result of " + call);
+                    frame.locals.put(call.getResult(), value);
+                }
+            }
+
+            private void loadField(JavaFrame frame, LoadField read) {
+                var access = read.getFieldAccess();
+                var field = access.getFieldRef().resolve();
+                Object result;
+                if (field.getDeclaringClass().getName().equals("java.lang.System")
+                        && (field.getName().equals("out") || field.getName().equals("err"))) {
+                    result = heap.stream(field.getName());
+                } else {
+                    var owner = base(frame, access);
+                    String key = field.getSignature();
+                    if (field.isStatic() && SharedHeap.scalar(field.getType().getName())) {
+                        // Initializer values, including entry overrides before
+                        // start, can determine loop sizes and reference aliases.
+                        // The first concurrent store must be reachable with
+                        // the pre-start value, so folding cannot hide it.
+                        var initial = memory.fields.get(new SharedHeap.Field(owner, key));
+                        if (foldInitial && !initializing && !modified.contains(key)
+                                && initial instanceof Expr v) {
+                            if (parallel()) folded.add(key);
+                            result = v;
+                        } else result = access(key, null, null);
+                    } else {
+                        var cell = new SharedHeap.Field(owner, key);
+                        result = memory.fields.get(cell);
+                        if (result == null) result = owner.read(key, field.getType());
+                    }
+                }
+                frame.locals.put(read.getLValue(), result);
+            }
+
+            private void storeField(JavaFrame frame, StoreField write) {
+                var access = write.getFieldAccess();
+                var field = access.getFieldRef().resolve();
+                var owner = base(frame, access);
+                String key = field.getSignature();
+                Object value = frame.value(write.getRValue());
+                if (field.isStatic() && SharedHeap.scalar(field.getType().getName())) {
+                    var stored = integer(JavaFrame.checked(field.getType(), value));
+                    if (foldInitial) {
+                        var cell = new SharedHeap.Field(owner, key);
+                        if (initializing || (!parallel() && memory.fields.containsKey(cell))) {
+                            memory = memory.put(tid, cell, stored, true);
+                        } else if (parallel()) {
+                            if (folded.contains(key)) throw new Invalidated();
+                            modified.add(key);
+                        }
+                    }
+                    access(key, null, stored);
+                    return;
+                }
+                if (field.isStatic() && parallel()) throw unsupported("shared reference or wide static store " + key);
+                boolean promote = value instanceof Ref r && !memory.globals.containsKey(r);
+                memory = memory.put(tid, new SharedHeap.Field(owner, key), value, field.isStatic());
+                if (promote && value instanceof Ref r && memory.globals.containsKey(r)) {
+                    // javac constructs and fills an array before assigning the static field.
+                    // Preserve all previous private stores in their original order.
+                    for (var init : memory.elements.getOrDefault(r, List.of())) {
+                        access(memory.globals.get(r), init.index(), integer(init.value()));
+                    }
+                }
+            }
+
+            private void storeArray(JavaFrame frame, StoreArray store) {
+                var access = store.getArrayAccess();
+                var array = ref(frame.value(access.getBase()));
+                Expr index = integer(frame.value(access.getIndex()));
+                array.checkIndex(index, conditions);
+                Object value = JavaFrame.checked(((ArrayType) array.type).elementType(), frame.value(store.getRValue()));
+                var key = memory.globals.get(array);
+                if (key != null) access(key, index, integer(value));
+                else memory = memory.store(tid, array, index, value);
+            }
+
+            private void loadArray(JavaFrame frame, LoadArray load) {
+                var access = load.getArrayAccess();
+                var array = ref(frame.value(access.getBase()));
+                Expr index = integer(frame.value(access.getIndex()));
+                array.checkIndex(index, conditions);
+                var key = memory.globals.get(array);
+                if (key != null) {
+                    frame.locals.put(load.getLValue(), access(key, index, null));
+                    frame.advance();
+                    enqueue(frame, guard);
+                    return;
+                }
+                // Private arrays, including arrays of locks, retain exact aliases.
+                // A reference-valued load may lead to different lock identities.
+                var entries = memory.elements.getOrDefault(array, List.of());
+                var type = ((ArrayType) array.type).elementType();
+                if (SharedHeap.scalar(type.getName())) {
+                    Expr value = ZERO;
+                    for (var e : entries) value = of(ITE, of(EQ, index, e.index()), integer(e.value()), value);
+                    frame.locals.put(load.getLValue(), value);
+                    frame.advance();
+                    enqueue(frame, guard);
+                    return;
+                }
+                if (!(type instanceof ReferenceType)) throw unsupported("array of " + type);
+                Expr pending = guard;
+                for (int i = entries.size() - 1; i >= 0 && pending != ZERO; i--) {
+                    var e = entries.get(i);
+                    var match = of(EQ, index, e.index());
+                    Expr branch = and(pending, match);
+                    // Reference choices split lock identities and can duplicate
+                    // an entire thread tree. Discard only proven infeasible arms.
+                    if (branch != ZERO && (match.op() == CONST || check.possible(branch))) {
+                        deliver(frame, load, branch, e.value());
+                    }
+                    pending = and(pending, not(match));
+                }
+                if (!array.commandLine) {
+                    if (pending != ZERO && (index.op() == CONST || check.possible(pending))) {
+                        deliver(frame, load, pending, Null.VALUE);
+                    }
+                }
+                else {
+                    for (var arg : array.initialArguments()) {
+                        var match = of(EQ, index, arg.index());
+                        deliver(frame, load, and(pending, match), arg.value());
+                        pending = and(pending, not(match));
+                    }
+                    cut(pending, true, "unknown command-line slot; set arg-count");
+                }
+            }
+
+            private void deliver(JavaFrame frame, LoadArray load, Expr at, Object value) {
+                if (at == ZERO) return;
+                var next = new JavaFrame(frame);
+                next.locals.put(load.getLValue(), value);
+                next.advance();
+                enqueue(next, at);
+            }
+        }
+    }
+}

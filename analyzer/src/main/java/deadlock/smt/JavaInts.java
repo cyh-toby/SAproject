@@ -1,7 +1,9 @@
 package deadlock.smt;
 
+import deadlock.model.Event;
 import deadlock.model.EventGraph.Input;
 import deadlock.model.Expr;
+import deadlock.model.SharedGraph;
 import org.sosy_lab.common.ShutdownNotifier;
 import org.sosy_lab.java_smt.api.BitvectorFormula;
 import org.sosy_lab.java_smt.api.BitvectorFormulaManager;
@@ -13,6 +15,7 @@ import org.sosy_lab.java_smt.api.ProverEnvironment;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -60,9 +63,23 @@ final class JavaInts {
         cache.clear();
     }
 
+    void reserveReads(SharedGraph compiled) throws InterruptedException {
+        int base = inputs.size();
+        // Substitute zero for holes left by slicing. No retained expression
+        // can depend on those slots, so do not create symbols for them.
+        inputs.addAll(Collections.nCopies(compiled.readSlots(), zero));
+        for (var e : compiled.graph().events()) {
+            if (e.kind() != Event.Kind.READ) continue;
+            shutdown.shutdownIfNecessary();
+            int slot = e.arg().value();
+            inputs.set(slot, bv.makeVariable(Integer.SIZE, "read_" + (slot - base)));
+        }
+    }
+
     List<Integer> decode(Model model) {
         // An unconstrained parameter may have no assignment in Z3's partial model.
-        return inputs.stream().map(model::evaluate).map(n -> n == null ? 0 : n.intValue()).toList();
+        return inputs.stream().map(x -> x == zero ? null : model.evaluate(x))
+                .map(n -> n == null ? 0 : n.intValue()).toList();
     }
 
     boolean holds(Model model, BooleanFormula condition) {
@@ -72,7 +89,7 @@ final class JavaInts {
         // the missing variables exactly as in decode() before selecting either site.
         var defaults = new HashMap<BitvectorFormula, BitvectorFormula>();
         for (var input : inputs) {
-            if (model.evaluate(input) == null) defaults.put(input, zero);
+            if (input != zero && model.evaluate(input) == null) defaults.put(input, zero);
         }
         return model.evaluate(formulas.substitute(condition, defaults));
     }

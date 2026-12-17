@@ -26,7 +26,7 @@ import java.util.Map;
 final class JavaHeap {
     enum Null { VALUE }
     record Target(JMethod method, Ref receiver, List<Object> args) {}
-    private record Element(Expr index, Object value) {}
+    record Element(Expr index, Object value) {}
 
     static final class Ref {
         final int id;
@@ -37,6 +37,7 @@ final class JavaHeap {
         Expr decimal;
         boolean commandLine;
         private final List<Element> elements = new ArrayList<>();
+        List<Element> initialArguments() { return List.copyOf(elements); }
         Target lambda;
         Ref runnable;
         final int creator;

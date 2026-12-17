@@ -9,3 +9,15 @@
     max-thread-depth: 3
     max-threads: 16
     timeout-ms: 30000
+
+- description: Bounded Java deadlock detection with sequentially consistent shared globals
+  analysisClass: pku.SharedDeadlockAnalysis
+  id: deadlock-shared
+  options:
+    entry: null
+    arg-count: -1
+    max-call-depth: 4
+    max-iterations: 4
+    max-thread-depth: 3
+    max-threads: 16
+    timeout-ms: 30000

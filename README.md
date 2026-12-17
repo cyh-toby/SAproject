@@ -2,6 +2,11 @@
 
 这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。给定普通 Java 源码或类文件，SMT 搜索**一组入口参数和一段线程调度**，使至少一组线程形成循环等待。目标程序不需要引入项目的类或标记函数，分析时不会启动目标程序。
 
+| Java 分析 | Tai-e | 单文件命令 | 适用场景 |
+|---|---|---|---|
+| 轻量版（默认） | `-a deadlock` | `analyze` | 线程间只传递参数和只读数据，按输入路径分区域求解 |
+| 共享版 | `-a deadlock-shared` | `analyze --shared` | 静态变量或全局数组的值影响控制流，用同一套 SMT 约束求解所有线程的输入、读写和调度 |
+
 ## 用 Tai-e 分析普通 Java 程序
 
 使用 x64 或 ARM64 的 JDK 17，在仓库根目录运行以下 PowerShell 命令。首次构建需联网下载 Gradle、插件和 Maven 依赖。Linux 和 macOS 将 `.\gradlew.bat` 换成 `./gradlew`。
@@ -52,7 +57,22 @@ java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-d
 
 默认报告写入 `result.txt`。以 `-a "deadlock=max-iterations:12;max-threads:24"` 覆盖界限。分析从新进程的初始状态开始。
 
-### 支持范围
+### 共享全局变量
+
+在 [FlagOrder.java](benchmarks/shared/FlagOrder.java) 中，T1 持有 A，写入 `flag = x + y`，再请求 B。T2 持有 B，只有读到 `flag == 42` 且 `x == 73` 才请求 A。
+
+```powershell
+.\gradlew.bat run --args="-cp benchmarks/shared --input-classes FlagOrder -a deadlock-shared --output build/shared-flag.txt"
+.\gradlew.bat run --args="-cp benchmarks/shared -m ReadyJoin -a deadlock-shared=arg-count:2 --output build/shared-ready.txt"
+```
+
+第一条命令求得 `73 -31`。报告用 `e编号` 标识实际读写，`from e编号` 给出读取来源，`from initial` 表示初始零值。把写入移到取得 B 之后，如 [FlagAfterLock.java](benchmarks/shared/FlagAfterLock.java)，成环所需的值就不可能及时写入。第二条命令处理标准主方法，求得 `17 18`。参见[更多正反例与差分验证](benchmarks/shared/README.md)。
+
+- 共享版采用**顺序一致性（SC）**。普通和 `volatile` 字段的读写都在同一条时间线上，每次读取最近已完成的同位置写入。普通字段存在数据竞争时，Java 内存模型还可能允许其他结果。界内无环的结论只覆盖 SC。
+- 支持可写的 `static int/boolean/byte/short/char` 和由静态字段指向的一维对应类型数组。按数组对象粉碎成一个抽象位置，保留别名，候选可能依赖下标时再增量核对下标，不按数组长度建模。锁对象数组保留对象身份。并发改写静态引用、已发布的实例字段或其他非全局数组等仍有覆盖限制。
+- 在一个求解器会话中合并相容分支，切掉与同步、截断及循环计数无关的读写，联合求解剩余事件。重放时从初始状态逐次计算读值，逐步检查线程、锁和等待环。内部读值不会被当成命令行参数。共享版没有轻量版的 1024 条输入路径限制，仍受展开资源、用户界限和超时限制。
+
+### 轻量版支持范围
 
 - 所有线程共享一组符号参数，支持 32 位整数运算、溢出、移位、条件分支、`switch` 和有界循环。SMT 按路径条件划分输入域，并在各区域内求解参数和调度。若检查 1024 条路径后仍有未覆盖输入或求解超时，未找到死锁时报告 `UNKNOWN`。
 - 支持对象、实例方法、构造器、一维数组的符号长度和下标、线程私有数据、发布后只读的字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。
@@ -70,6 +90,8 @@ $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
 & $cli analyze analyzer/src/test/pku/SymbolicOrder.java --input 0=73
 & $cli analyze analyzer/src/test/pku/SymbolicOrder.java --input '0=73,1=-30'
 & $cli analyze analyzer/src/test/pku/ReentrantPair.java
+& $cli analyze benchmarks/shared/FlagOrder.java --shared --input 0=73
+& $cli analyze benchmarks/shared/ArrayOverwrite.java --shared
 javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 & $cli analyze build/classes LockOrder
 ```
@@ -80,12 +102,13 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 
 | 选项 | 默认值 | 含义 |
 |---|---|---|
+| `--shared` | 关闭 | 使用顺序一致性的全局共享变量分析，支持其余全部选项 |
 | `--input` | 所有入口参数均为符号值 | 按下标固定部分输入，例如 `--input 0=1,1=-2`。下标从 0 开始，布尔值用 0 或 1 |
 | `--arg-count` | -1 | 自动推断标准主方法的参数个数，显式指定时取 0 到 256 |
 | `--max-call-depth` | 4 | 每个线程的根帧为 0，普通调用返回后恢复深度 |
 | `--max-iterations` | 4 | 所有线程和调用在已完成前缀中进入循环体的总次数 |
 | `--max-thread-depth` | 3 | 主线程深度为 0 |
-| `--max-threads` | 16 | 含主线程在内的潜在线程实例数，可调至 32 |
+| `--max-threads` | 16 | 含主线程在内的线程数，可调至 32。共享版按同一前缀内实际启动的线程计数 |
 | `--timeout-ms` | 30000 | 每次求解器会话的毫秒限时，0 关闭。普通 Java 的一次会话覆盖各路径的展开及求解 |
 
 ### 结果解释
@@ -103,11 +126,14 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 ```powershell
 .\gradlew.bat check
 .\gradlew.bat :analyzer:benchmark
+.\gradlew.bat :analyzer:sharedBenchmark :analyzer:sharedRegression
 .\gradlew.bat :analyzer:loopBenchmark
 python -B benchmarks/summarize.py --loops raw
 ```
 
 生成的独立 Java 源码和逐项结果在 `analyzer/build/benchmarks/java/`。调度结果与独立交错穷举器比较。另有 [JPF 差分实验](benchmarks/jpf/README.md)、[上游 Java 源码记录](benchmarks/JAVA.md)和 [JaConTeBe 适配结果](benchmarks/jacontebe/README.md)。循环任务比较 JVM 参考轨迹和静态展开，可用 `-PmarkLoops=true` 检查字节码无法恢复的循环边界。
+
+`sharedBenchmark` 运行全局标量与数组的独立对照，`sharedRegression` 用共享版复测原生 Java 基准。逐项结果分别位于 `analyzer/build/benchmarks/shared/` 和 `analyzer/build/benchmarks/shared-regression/`。
 
 早期的 [Sync 模型和命令](benchmarks/LEGACY.md)保留在独立的归档任务中。它假设锁不可重入，结论仅适用于该模型。
 
@@ -118,6 +144,8 @@ python -B benchmarks/summarize.py --loops raw
 | [DeadlockAnalysis](analyzer/src/main/java/pku/DeadlockAnalysis.java) 与 [deadlock.yml](analyzer/src/main/deadlock.yml) | 注册课程式分析，从当前 World 读取主方法，返回结果并输出报告 |
 | [JavaParameters](analyzer/src/main/java/deadlock/frontend/taie/JavaParameters.java) 和 [JavaDecisions](analyzer/src/main/java/deadlock/frontend/taie/JavaDecisions.java) | 建立入口符号变量和取值域，收集所有线程共享的路径约束 |
 | [JavaExpansion](analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 和 [JavaReplay](analyzer/src/main/java/deadlock/replay/JavaReplay.java) | 普通 Java 对象、线程、监视器和事件重放 |
+| [SharedExpansion](analyzer/src/main/java/deadlock/frontend/taie/SharedExpansion.java) 和 [SharedGraph](analyzer/src/main/java/deadlock/model/SharedGraph.java) | 按线程展开带条件的 Java 事件、合并分支、跨线程切片 |
+| [SharedMemory](analyzer/src/main/java/deadlock/smt/SharedMemory.java) 和 [SharedReplay](analyzer/src/main/java/deadlock/replay/SharedReplay.java) | 编码最近写入与数组别名，独立重建共享内存与读值来源 |
 | [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行与分析流程，判定三种结果 |
 | [frontend.taie](analyzer/src/main/java/deadlock/frontend/taie/) | 构建 World、提取正常 CFG、识别原语与循环体入口，转换为独立指令 |
 | [model](analyzer/src/main/java/deadlock/model/) | 程序、符号表达式、事件、线程实例、界限和候选见证 |

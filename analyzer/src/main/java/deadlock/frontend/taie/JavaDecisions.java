@@ -12,7 +12,7 @@ import static deadlock.model.Expr.*;
  * Follow a model of the as yet uncovered inputs. Record the predicate, not the
  * sampled integer, for every choice that can change the local event traces.
  */
-final class JavaDecisions {
+class JavaDecisions {
     private final List<Integer> seed;
     private final Map<Expr, Integer> values = new IdentityHashMap<>();
     private Expr guard = ONE;

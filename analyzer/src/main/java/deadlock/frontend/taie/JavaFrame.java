@@ -65,6 +65,20 @@ final class JavaFrame {
         stmt = ir.getStmt(0);
     }
 
+    JavaFrame(JavaFrame source) {
+        this.code = source.code;
+        this.calls = source.calls;
+        this.path = source.path;
+        this.previous = source.previous;
+        this.stmt = source.stmt;
+        locals.putAll(source.locals);
+    }
+
+    void jump(Stmt destination) {
+        previous = stmt;
+        stmt = destination;
+    }
+
     Object value(Var v) {
         // Tai-e uses a synthetic constant for ifnull/ifnonnull and null
         // arguments. It need not have a preceding AssignLiteral in this frame.
@@ -110,7 +124,7 @@ final class JavaFrame {
         throw unsupported("missing normal successor of " + stmt);
     }
 
-    private Expr binary(BinaryExp exp) {
+    Expr binary(BinaryExp exp) {
         if (exp instanceof ComparisonExp) throw unsupported("long or floating point comparison " + exp);
         Object a = value(exp.getOperand1()), b = value(exp.getOperand2());
         var op = Expr.Op.valueOf(((Enum<?>) exp.getOperator()).name());

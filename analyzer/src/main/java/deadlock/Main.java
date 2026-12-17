@@ -54,6 +54,8 @@ public final class Main {
                          description = "Single Java source or root directory of compiled classes.") Path classes,
                  @Parameters(index = "1", arity = "0..1", paramLabel = "ENTRY",
                          description = "Entry class or full static signature. Optional for a single source.") String signature,
+                 @Option(names = "--shared",
+                         description = "Use full SMT encoding with sequentially consistent shared Java globals.") boolean shared,
                  @Option(names = "--arg-count", defaultValue = "-1", paramLabel = "N",
                          description = "Number of symbolic main(String[]) arguments. -1 for automatic discovery.") int argCount,
                  @Option(names = "--max-call-depth", defaultValue = "4", paramLabel = "N",
@@ -80,9 +82,12 @@ public final class Main {
             }
             Analyzer.Result result;
             try {
-                var program = TaiEFrontend.load(source == null ? classes : source.classes(), signature, argCount);
+                var root = source == null ? classes : source.classes();
+                var program = shared ? TaiEFrontend.loadShared(root, signature, argCount)
+                        : TaiEFrontend.load(root, signature, argCount);
                 signature = program.entry();
-                result = Analyzer.analyze(program, bounds, fixed, timeout);
+                result = shared ? Analyzer.analyzeShared(program, bounds, fixed, timeout)
+                        : Analyzer.analyze(program, bounds, fixed, timeout);
             } catch (RuntimeException | LinkageError e) {
                 result = new Analyzer.Result(Analyzer.Status.UNKNOWN, "Front end failed: " + e,
                         null, null, List.of(), 0, 0);

@@ -43,19 +43,19 @@ import static deadlock.model.Event.Kind.*;
  * same inputs for all threads; their joint path predicate is solved with the schedule.
  * A path stops BEFORE an operation whose effect depends on an unmodelled value.
  */
-final class JavaExpansion {
+class JavaExpansion {
     private static final String THREAD = "java.lang.Thread";
     private static final String OBJECT = "java.lang.Object";
     private static final String REENTRANT = "java.util.concurrent.locks.ReentrantLock";
 
-    private final Map<String, JMethod> methods;
-    private final Bounds bounds;
+    final Map<String, JMethod> methods;
+    final Bounds bounds;
     private final JavaDecisions path;
-    private final JavaHeap heap = new JavaHeap();
-    private final Map<String, JavaFrame.Code> code = new HashMap<>();
-    private final Set<String> initialized = new HashSet<>();
-    private final List<Event> events = new ArrayList<>();
-    private final List<Task> tasks = new ArrayList<>();
+    final JavaHeap heap = new JavaHeap();
+    final Map<String, JavaFrame.Code> code = new HashMap<>();
+    final Set<String> initialized = new HashSet<>();
+    final List<Event> events = new ArrayList<>();
+    final List<Task> tasks = new ArrayList<>();
     private int instructions;
 
     JavaExpansion(Map<String, JMethod> methods, Bounds bounds, List<Integer> seed) {
@@ -137,9 +137,9 @@ final class JavaExpansion {
         return owner.substring(0, owner.lastIndexOf('.') + 1);
     }
 
-    private static final class Truncated extends RuntimeException {}
+    static final class Truncated extends RuntimeException {}
 
-    private final class Task {
+    class Task {
         final int tid = tasks.size();
         final int parent;
         final int depth;
@@ -173,16 +173,16 @@ final class JavaExpansion {
             }
         }
 
-        private void emit(Event.Kind kind, int arg) {
+        void emit(Event.Kind kind, int arg) {
             events.add(new Event(events.size(), tid, kind, site, Expr.ONE, Expr.constant(arg), false, ""));
         }
 
-        private void truncate(String reason) {
+        void truncate(String reason) {
             events.add(new Event(events.size(), tid, CUT, site, Expr.ONE, Expr.ZERO, false, reason));
             throw new Truncated();
         }
 
-        private void enterLoop() {
+        void enterLoop() {
             if (iterations >= bounds.maxIterations()) truncate("MAX_TOTAL_LOOP_ITERATIONS");
             emit(ITER, 0);
             iterations++;
@@ -200,7 +200,7 @@ final class JavaExpansion {
             }
         }
 
-        private void monitor(Ref receiver, boolean enter) {
+        void monitor(Ref receiver, boolean enter) {
             // Thread.join uses the target's own monitor internally.
             if (isThread(receiver) || receiver.lambda != null || receiver.type.getName().equals("java.io.PrintStream")) {
                 throw unsupported("unsupported monitor on " + receiver.type);
@@ -208,7 +208,9 @@ final class JavaExpansion {
             lock(receiver.id, enter);
         }
 
-        private void initialize(JClass owner) {
+        boolean parallel() { return tasks.size() > 1; }
+
+        void initialize(JClass owner) {
             if (!owner.isApplication() || !initialized.add(owner.getName())) return;
             var old = site;
             boolean nested = initializing;
@@ -218,9 +220,9 @@ final class JavaExpansion {
                 checkInterfaces(owner);
                 var clinit = owner.getClinit();
                 if (clinit != null) {
-                    if (tasks.size() > 1) throw unsupported("concurrent class initialization of " + owner);
+                    if (parallel()) throw unsupported("concurrent class initialization of " + owner);
                     initializing = true;
-                    execute(new Target(clinit, null, List.of()), List.of());
+                    execute(new Target(clinit, null, List.of()), initializerContext());
                 }
                 success = true;
             } finally {
@@ -238,7 +240,7 @@ final class JavaExpansion {
             }
         }
 
-        private Object execute(Target target, List<Integer> calls) {
+        Object execute(Target target, List<Integer> calls) {
             var method = methods.get(target.method().getSignature());
             if (method == null || method.isAbstract() || method.isNative()) {
                 throw unsupported("Java call " + target.method());
@@ -298,7 +300,16 @@ final class JavaExpansion {
             }
         }
 
-        private Ref base(JavaFrame frame, FieldAccess access) {
+        List<Integer> initializerContext() { return List.of(); }
+
+        void join(Ref receiver) {
+            Integer id = handles.get(receiver);
+            if (id != null) emit(JOIN, id);
+            else if (receiver.creator != tid) throw unsupported("join with unknown start order");
+            // A non-started thread allocated by the caller isn't alive.
+        }
+
+        Ref base(JavaFrame frame, FieldAccess access) {
             var field = access.getFieldRef().resolve();
             if (!field.isApplication()) throw unsupported("external field " + field);
             if (access instanceof InstanceFieldAccess instance) return ref(frame.value(instance.getBase()));
@@ -306,7 +317,7 @@ final class JavaExpansion {
             return heap.classObject(field.getDeclaringClass().getType());
         }
 
-        private Ref allocate(JavaFrame frame, New n) {
+        Ref allocate(JavaFrame frame, New n) {
             if (n.getRValue() instanceof NewArray a) {
                 var length = integer(frame.value(a.getLength()));
                 path.require(Expr.of(Expr.Op.GE, length, Expr.ZERO), "negative array size");
@@ -321,7 +332,7 @@ final class JavaExpansion {
             return heap.allocate(instance.getType(), tid);
         }
 
-        private Object invoke(JavaFrame frame, Invoke invoke) {
+        Object invoke(JavaFrame frame, Invoke invoke) {
             var exp = invoke.getInvokeExp();
             var args = exp.getArgs().stream().map(frame::value).toList();
             if (exp instanceof InvokeDynamic dynamic) {
@@ -359,23 +370,20 @@ final class JavaExpansion {
                     case "void <init>(java.lang.String)" -> ref(args.get(0));
                     case "void <init>(java.lang.Runnable)", "void <init>(java.lang.Runnable,java.lang.String)" -> {
                         if (args.size() == 2) ref(args.get(1));
-                        receiver.runnable = args.get(0) == Null.VALUE ? null : ref(args.get(0));
+                        bind(receiver, args.get(0) == Null.VALUE ? null : ref(args.get(0)));
                     }
                     case "java.lang.Thread currentThread()" -> { return thread; }
                     case "void start()" -> start(receiver);
                     case "void join()", "void join(long)" -> {
                         if (!args.isEmpty() && !args.get(0).equals(0L)) throw unsupported("timed join");
-                        Integer id = handles.get(receiver);
-                        if (id != null) emit(JOIN, id);
-                        else if (receiver.creator != tid) throw unsupported("join with unknown start order");
-                        // A non-started thread allocated by the caller isn't alive.
+                        join(receiver);
                     }
                     case "void run()" -> {
-                        if (receiver.runnable != null) {
+                        if (runnable(receiver) != null) {
                             if (receiver.creator != tid || handles.containsKey(receiver)) {
                                 throw unsupported("direct run with uncertain Thread target lifetime");
                             }
-                            var work = worker(receiver.runnable);
+                            var work = worker(runnable(receiver));
                             if (work != null) call(work);
                         }
                     }
@@ -463,18 +471,22 @@ final class JavaExpansion {
             return result;
         }
 
-        private Target worker(Ref object) {
+        void bind(Ref thread, Ref work) { thread.runnable = work; }
+
+        Ref runnable(Ref thread) { return thread.runnable; }
+
+        Target worker(Ref object) {
             if (object.lambda != null) return object.lambda;
             if (!(object.type instanceof ClassType type)) throw unsupported("non-class Runnable");
             for (var k = type.getJClass(); k != null; k = k.getSuperClass()) {
                 if (k.getName().equals(THREAD)) {
-                    if (object.runnable != null && (object.creator != tid || handles.containsKey(object))) {
+                    if (runnable(object) != null && (object.creator != tid || handles.containsKey(object))) {
                         throw unsupported("uncertain Thread target lifetime");
                     }
-                    if (object.runnable != null && isThread(object.runnable)) {
+                    if (runnable(object) != null && isThread(runnable(object))) {
                         throw unsupported("Thread used as a Runnable with an independent lifetime");
                     }
-                    return object.runnable == null ? null : worker(object.runnable);
+                    return runnable(object) == null ? null : worker(runnable(object));
                 }
                 var run = k.getDeclaredMethod(Subsignature.get("void run()"));
                 if (run != null) return new Target(run, object, List.of());
@@ -482,7 +494,7 @@ final class JavaExpansion {
             throw unsupported("unresolved Runnable.run on " + type);
         }
 
-        private void start(Ref child) {
+        void start(Ref child) {
             if (initializing) throw unsupported("start during class initialization");
             if (child.creator != tid || handles.containsKey(child)) throw unsupported("repeated or cross-thread start");
             if (depth >= bounds.maxThreadDepth()) truncate("MAX_THREAD_DEPTH");

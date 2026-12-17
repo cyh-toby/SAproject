@@ -105,6 +105,8 @@ tasks.withType<Test>().configureEach {
             "jacontebe/java/*.java", "jacontebe/cases.tsv", "jacontebe/fixed.tsv")
     })
     systemProperty("benchmarks.dir", rootProject.file("benchmarks").absolutePath)
+    inputs.dir(rootProject.file("benchmarks/shared"))
+    systemProperty("shared.dir", rootProject.file("benchmarks/shared").absolutePath)
     if (name != "benchmark") systemProperty("subjects.dir", subjectClasses.get().asFile.absolutePath)
     inputs.dir(file("src/test/pku"))
     systemProperty("pku.dir", file("src/test/pku").absolutePath)
@@ -116,15 +118,21 @@ tasks.test {
     useJUnitPlatform { excludeTags("legacy-benchmark") }
 }
 
-fun registerBenchmark(name: String, legacy: Boolean) = tasks.register<Test>(name) {
+fun registerBenchmark(name: String, legacy: Boolean, shared: Boolean = false) = tasks.register<Test>(name) {
     group = "verification"
     description = if (legacy) "Run the archived Sync schedule benchmarks." else
         "Analyze ordinary Java programs and compare their schedules with exhaustive search."
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform { includeTags(if (legacy) "legacy-benchmark" else "benchmark") }
+    if (shared) filter { includeTestsMatching("deadlock.bench.JavaBenchmarkTest") }
     maxHeapSize = "1536m"
-    val results = layout.buildDirectory.dir(if (legacy) "benchmarks/schedules" else "benchmarks/java")
+    val results = layout.buildDirectory.dir(when {
+        legacy -> "benchmarks/schedules"
+        shared -> "benchmarks/shared-regression"
+        else -> "benchmarks/java"
+    })
+    systemProperty("deadlock.bench.shared", shared)
     outputs.dir(results)
     outputs.upToDateWhen { false }
     systemProperty("deadlock.bench.full", "true")
@@ -135,7 +143,22 @@ fun registerBenchmark(name: String, legacy: Boolean) = tasks.register<Test>(name
 }
 
 registerBenchmark("benchmark", false)
+registerBenchmark("sharedRegression", false, shared = true)
 registerBenchmark("legacyBenchmark", true)
+
+tasks.register<Test>("sharedBenchmark") {
+    group = "verification"
+    description = "Compare the full shared-memory SMT pass with exhaustive SC interleavings."
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform { includeTags("shared-benchmark") }
+    val results = layout.buildDirectory.dir("benchmarks/shared")
+    outputs.dir(results)
+    outputs.upToDateWhen { false }
+    systemProperty("deadlock.bench.full", "true")
+    systemProperty("deadlock.bench.output", results.get().asFile.absolutePath)
+    shouldRunAfter(tasks.test)
+}
 
 tasks.withType<JavaExec>().configureEach {
     workingDir(rootProject.projectDir)

@@ -11,6 +11,18 @@
 
 这 55 项由 [cases.tsv](../java/cases.tsv) 中的 10 项零参数入口和 [fixed.tsv](../java/fixed.tsv) 中的全部 45 项定值查询组成。它们与日常回归重叠。例如 `ThreeWayCycle(53,3,38)` 可成环，换成 `53,3,39` 则无环。JPF 只验证给定的参数组合，符号域里其他输入的结论仍需单独验证。
 
+## 全局共享变量
+
+另用 `--shared` 分析[共享变量样例](../shared/README.md)中的 6 个类。[11 组定值结果](shared.tsv)均与 JPF 和预期一致，JPF 累计报告 575 个新状态。3 组触发输入形成两线程等待环。将同样的输入用于对应反例，或改变正例的输入使其中一个条件不成立，其余 8 组都无环。
+
+| 正例 | 有环输入 | 同输入无环对照 | 正例的无环输入 |
+|---|---|---|---|
+| `FlagOrder` | `73,-31` | `FlagAfterLock` | `73,-30`、`72,-30` |
+| `ReadyJoin` | `17,18` | `ReadyAfterJoin` | `16,18`、`17,19` |
+| `ArrayJoin` | `42` | `ArrayOverwrite` | `41` |
+
+共享版的核验还要求每次报告标明顺序一致性模型，且阳性重放中能找到共享读对应的写事件。数组样例都访问下标 1，只检验写入和覆盖的顺序。
+
 ## 如何运行
 
 在仓库根目录执行下列命令。实测环境为 Windows x64、Temurin 17.0.20.1+1、Python 3 和 Git。请将同一套较新的 JDK 17 的 `java` 和 `javac` 放在 PATH 前面。JPF 使用 JDK 内部接口，在本机旧版 JDK 17.0.4.1 上因缺少 `JavaSecurityPropertiesAccess` 无法编译。
@@ -22,6 +34,12 @@ python -B benchmarks/jpf/compare.py --jpf build/jpf-java17
 ```
 
 已有含[固定提交](https://github.com/javapathfinder/jpf-core/tree/6964d9b27065a778b988ebf619e8c66b9a797ec5)的仓库时可复用。脚本从 Git 对象提取并编译该版本的 JPF，仅在临时目录内生成配置。默认结果目录为 `analyzer/build/benchmarks/jpf/`，包含 `results.tsv`、`jpf.log` 和 `taie.log`。可用 `--out` 改路径，用 `--timeout` 调整每套工具的批处理限时，默认 300 秒。
+
+单独运行共享版对照时，脚本会向分析器传递 `--shared`，结果保存在 `analyzer/build/benchmarks/jpf-shared/`。
+
+```powershell
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --shared-demos
+```
 
 ## 判定方法和边界
 

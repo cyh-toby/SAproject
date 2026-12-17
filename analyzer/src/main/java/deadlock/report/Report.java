@@ -29,7 +29,13 @@ public final class Report {
         if (graph == null) return;
         int lengthIndex = graph.inputs().indexOf(EventGraph.Input.ARG_COUNT);
         if (graph.javaThreads()) {
-            out.printf("Java symbolic paths checked=%d  inputs=%d%n", result.javaPaths(), graph.inputs().size());
+            if (result.shared() != null) {
+                var stats = result.shared();
+                out.printf("Java shared globals  memory=SC  arrays=smashed  inputs=%d  read slots=%d%n",
+                        graph.inputs().size(), stats.readSlots());
+                out.printf("Guarded merges=%d  sliced accesses=%d  candidate writes=%d  refined array reads=%d%n",
+                        stats.merges(), stats.removed(), stats.candidates(), stats.refinedReads());
+            } else out.printf("Java symbolic paths checked=%d  inputs=%d%n", result.javaPaths(), graph.inputs().size());
             if (entry.endsWith(" main(java.lang.String[])>")) {
                 out.println(lengthIndex >= 0 ? "Symbolic args.length and decimal int arguments"
                         : "Decimal int argument count=" + graph.inputs().size());
@@ -63,6 +69,13 @@ public final class Report {
             var values = new IdentityHashMap<Expr, Integer>();
             for (Step step : witness.prefix()) {
                 String description = operation(step, graph.javaThreads());
+                if (result.shared() != null && (step.kind() == Event.Kind.READ || step.kind() == Event.Kind.WRITE)) {
+                    var access = result.shared().accesses().get(step.eventId());
+                    description += " e" + step.eventId() + " " + access.location() + " = " + step.arg();
+                    if (step.kind() == Event.Kind.READ) {
+                        description += access.source() < 0 ? " from initial" : " from e" + access.source();
+                    }
+                }
                 if (step.kind() == Event.Kind.CREATE && !graph.threads().isEmpty()) {
                     var child = graph.threads().get(step.arg());
                     var args = child.args().stream().map(e -> e.evaluate(witness.inputs(), values)).toList();
@@ -90,7 +103,7 @@ public final class Report {
         for (Event e : events) {
             if (e.kind() == Event.Kind.CUT) {
                 out.printf("Potential CUT T%d  %s  %s  guard=%s%n", e.tid(), e.site(),
-                        e.reason(), formatGuard(e.guard(), 4));
+                        e.reason(), formatGuard(e.guard(), 4, graph.inputs().size()));
             }
         }
     }
@@ -101,18 +114,20 @@ public final class Report {
 
     private static String operation(Step step, boolean javaThreads) {
         return switch (step.kind()) {
-            case CREATE, JOIN -> step.kind() + "(T" + step.arg() + ")";
+            case CREATE, JOIN -> javaThreads && step.arg() == -1 ? "JOIN(unstarted)"
+                    : step.kind() + "(T" + step.arg() + ")";
             case REQUIRE, RELEASE -> step.kind() + "(" + (javaThreads ? resource(step) : step.arg()) + ")";
             default -> step.kind().name();
         };
     }
 
-    private static String formatGuard(Expr expr, int depth) {
+    private static String formatGuard(Expr expr, int depth, int arity) {
         if (expr.op() == Expr.Op.CONST) return Integer.toString(expr.value());
-        if (expr.op() == Expr.Op.INPUT) return "arg" + expr.value();
+        if (expr.op() == Expr.Op.INPUT) return expr.value() < arity
+                ? "arg" + expr.value() : "read" + (expr.value() - arity);
         if (depth == 0) return "...";
         var args = new StringJoiner(",", expr.op() + "(", ")");
-        for (var child : expr.args()) args.add(formatGuard(child, depth - 1));
+        for (var child : expr.args()) args.add(formatGuard(child, depth - 1, arity));
         return args.toString();
     }
 

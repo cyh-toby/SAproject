@@ -10,10 +10,25 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CASES = ROOT / "benchmarks/java"
 REV = "6964d9b27065a778b988ebf619e8c66b9a797ec5"  # jpf-core java-17
 DEAD = "DEADLOCK"
 CLEAR = "NO_DEADLOCK_WITHIN_BOUNDS"
+
+# Each control uses the positive example's triggering input. Then falsify
+# individual predicates in the positive example while preserving the others.
+SHARED_DEMOS = [
+    ("FlagOrder", "73,-31", DEAD),
+    ("FlagAfterLock", "73,-31", CLEAR),
+    ("FlagOrder", "73,-30", CLEAR),
+    ("FlagOrder", "72,-30", CLEAR),
+    ("ReadyJoin", "17,18", DEAD),
+    ("ReadyAfterJoin", "17,18", CLEAR),
+    ("ReadyJoin", "16,18", CLEAR),
+    ("ReadyJoin", "17,19", CLEAR),
+    ("ArrayJoin", "42", DEAD),
+    ("ArrayOverwrite", "42", CLEAR),
+    ("ArrayJoin", "41", CLEAR),
+]
 
 
 def javac(cwd, dest, sources, *options):
@@ -55,19 +70,27 @@ def build_jpf(repo, work):
     (work / "site.properties").write_text("jpf-core = ${config_path}\n", encoding="ascii")
 
 
-def catalog(work):
+def catalog(work, shared_demos=False):
+    cases = ROOT / "benchmarks" / ("shared" if shared_demos else "java")
+
     def rows(name):
-        with (CASES / name).open(encoding="utf-8") as f:
+        with (cases / name).open(encoding="utf-8") as f:
             return list(csv.DictReader(f, delimiter="\t"))
 
-    fixed = rows("fixed.tsv")
+    if shared_demos:
+        fixed = [{"class": name, "inputs": inputs, "expected": expected,
+                  "cycle": 2 if expected == DEAD else 0}
+                 for name, inputs, expected in SHARED_DEMOS]
+        entries = [{"class": name} for name in dict.fromkeys(row["class"] for row in fixed)]
+    else:
+        fixed, entries = rows("fixed.tsv"), rows("cases.tsv")
     arities = {row["class"]: len(row["inputs"].split(",")) for row in fixed}
     sources, adapters, zero = [], [], []
-    for row in rows("cases.tsv"):
+    for row in entries:
         name = row["class"]
         file = Path(name + ".java")
         sources.append(file)
-        if re.search(r"\bmain\s*\(\s*String\s*\[\s*]", (CASES / file).read_text(encoding="utf-8")):
+        if re.search(r"\bmain\s*\(\s*String\s*\[\s*]", (cases / file).read_text(encoding="utf-8")):
             if name not in arities:
                 zero.append(row)
         else:
@@ -75,9 +98,9 @@ def catalog(work):
             args = ", ".join(f"Integer.parseInt(a[{i}])" for i in range(arities[name]))
             adapters.append(f"class Start{name} {{ public static void main(String[] a) throws Exception "
                             f"{{ {name}.main({args}); }} }}")
-    if not fixed or not zero:
+    if not shared_demos and (not fixed or not zero):
         raise ValueError("Expected both fixed-input and argument-free benchmark cases")
-    javac(CASES, work / "targets", sources, "--release", "17")
+    javac(cases, work / "targets", sources, "--release", "17")
     if adapters:
         (work / "Adapters.java").write_text("\n".join(adapters), encoding="utf-8")
         javac(work, work / "targets", [Path("Adapters.java")], "-cp", "targets", "--release", "17")
@@ -118,22 +141,25 @@ def jpf_result(report, target, values):
     return "UNKNOWN", states[1]
 
 
-def taie_result(report, name, values, cycle):
+def taie_result(report, name, values, cycle, shared_demos=False):
     verdict = re.search(r"^(DEADLOCK|NO_DEADLOCK_WITHIN_BOUNDS)  <(\w+): void main\(", report, re.M)
     if not verdict or verdict[2] != name:
+        return "UNKNOWN"
+    if shared_demos and "Java shared globals  memory=SC" not in report:
         return "UNKNOWN"
     if verdict[1] == DEAD:
         ring = re.search(r"^Cycle: (.*)$", report, re.M)
         if (not ring or "replay OK" not in report or ring[1].count("--> T") != int(cycle)
+                or shared_demos and not re.search(r"\bREAD e\d+ .* from e\d+\b", report)
                 or values and "\nInput values: " + " ".join(values) + "\n" not in report):
             return "INVALID_WITNESS"
     return verdict[1]
 
 
-def compare(work, out, timeout):
+def compare(work, out, timeout, shared_demos=False):
     lib = ROOT / "analyzer/build/install/analyzer/lib"
     failures = 0
-    queries = catalog(work)
+    queries = catalog(work, shared_demos)
     javac(Path(__file__).resolve().parent, work / "batch", [Path("Batch.java")])
     jpf_commands, taie_commands, targets = [], [], []
     for row in queries:
@@ -145,6 +171,8 @@ def compare(work, out, timeout):
         jpf_commands.append(["+site=site.properties", "+jpf-core.classpath=build/classes;build/classes/modules",
                              "+classpath=targets", target, *values])
         cli = ["analyze", "targets", name]
+        if shared_demos:
+            cli.append("--shared")
         if not adapter:
             cli += ["--arg-count", str(len(values))]
         if values:
@@ -161,7 +189,7 @@ def compare(work, out, timeout):
             name, inputs = row["class"], row["inputs"]
             target, values = targets[i]
             jp, states = jpf_result(jpf[i], target, values)
-            ta = taie_result(taie[i], name, values, row["cycle"])
+            ta = taie_result(taie[i], name, values, row["cycle"], shared_demos)
             match = jp == ta == row["expected"] and jp in (DEAD, CLEAR)
             failures += not match
             writer.writerow([name, inputs, row["expected"], jp, ta, states, str(match).lower()])
@@ -174,13 +202,16 @@ def compare(work, out, timeout):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jpf", type=Path, required=True, help=f"Local jpf-core repo containing {REV}")
-    parser.add_argument("--out", type=Path, default=ROOT / "analyzer/build/benchmarks/jpf")
+    parser.add_argument("--shared-demos", action="store_true",
+                        help="Check benchmarks/shared with --shared instead of the default catalog")
+    parser.add_argument("--out", type=Path, help="Override the per-suite report directory")
     parser.add_argument("--timeout", type=int, default=300, help="Per-tool timeout in seconds")
     args = parser.parse_args()
     if not (ROOT / "analyzer/build/install/analyzer/lib/analyzer.jar").is_file():
         parser.error("Build :analyzer:installDist first")
-    output = args.out.resolve()
+    suite = "jpf-shared" if args.shared_demos else "jpf"
+    output = (args.out or ROOT / "analyzer/build/benchmarks" / suite).resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         build_jpf(args.jpf.resolve(), Path(tmp))
-        raise SystemExit(int(compare(Path(tmp), output, args.timeout)))
+        raise SystemExit(int(compare(Path(tmp), output, args.timeout, args.shared_demos)))

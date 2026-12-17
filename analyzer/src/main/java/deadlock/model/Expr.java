@@ -52,7 +52,9 @@ public final class Expr {
             var e = stack.pop();
             if (cache.containsKey(e)) continue;
             if (e.args.isEmpty()) {
-                cache.put(e, e.op == Op.INPUT ? inputs.get(e.value) : e.value);
+                Integer n = e.op == Op.INPUT ? inputs.get(e.value) : Integer.valueOf(e.value);
+                if (n == null) throw new IllegalArgumentException("Unbound symbolic slot " + e.value);
+                cache.put(e, n);
                 continue;
             }
             var first = e.args.get(0);

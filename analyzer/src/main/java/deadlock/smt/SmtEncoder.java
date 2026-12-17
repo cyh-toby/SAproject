@@ -5,6 +5,7 @@ import deadlock.model.Candidate;
 import deadlock.model.EventGraph;
 import deadlock.model.Expr;
 import deadlock.model.Program;
+import deadlock.model.SharedGraph;
 import org.sosy_lab.common.ShutdownManager;
 import org.sosy_lab.common.ShutdownNotifier;
 import org.sosy_lab.common.configuration.Configuration;
@@ -30,6 +31,43 @@ public final class SmtEncoder {
 
     /** Graph for the witness, a reachable gap, or one representative negative path. */
     public record JavaResult(Result result, EventGraph graph, int paths, long expansionNanos) {}
+
+    public record SharedResult(Result result, SharedGraph compiled, int candidates,
+                               int refinedReads, long expansionNanos) {}
+
+    /** One guarded formula for every thread, with incremental cycle, array and gap checks. */
+    public static SharedResult solveShared(Program.JavaExpansion program, Bounds bounds,
+                                           long timeoutMillis, Map<Integer, Integer> fixed) throws Exception {
+        if (program == null || program.sharedBuilder() == null) {
+            throw new IllegalArgumentException("Shared analysis requires a native Java entry");
+        }
+        return withSolver(timeoutMillis, (formulas, prover, shutdown) -> {
+            var ints = new JavaInts(formulas, prover, shutdown, program.inputs(), fixed);
+            // For unconstrained Java entries the only restrictions are typed
+            // fixed arguments, already checked by JavaInts. Avoid a seed query.
+            var domain = program.domainFor(fixed);
+            if (domain != Expr.ONE) {
+                prover.addConstraint(ints.guard(domain));
+                if (prover.isUnsat()) throw new IllegalArgumentException("No valid input satisfies the entry domain");
+            }
+            long start = System.nanoTime();
+            var check = new ExpansionChecks(ints, program.inputs().size(), prover, shutdown);
+            var compiled = program.sharedBuilder().build(bounds, fixed, check).slice();
+            long expansion = System.nanoTime() - start - check.solverNanos;
+            ints.reserveReads(compiled);
+            var memory = new SharedMemory(compiled, formulas, prover, ints, shutdown);
+            var encoding = new PrefixEncoding(formulas, prover, shutdown, ints, compiled.graph(), memory);
+            var result = encoding.solve(bounds);
+            if (result.candidate() != null) {
+                var decoded = result.candidate();
+                // Internal memory symbols are derived from the chosen interleaving.
+                // They are never user inputs and are deliberately absent during replay.
+                result = new Result(new Candidate(decoded.inputs().subList(0, program.inputs().size()),
+                        decoded.prefix(), decoded.cycle()), null);
+            }
+            return new SharedResult(result, compiled, memory.candidates, memory.refinedReads, expansion);
+        });
+    }
 
     /**
      * Use one incremental context for input discovery and scheduling. A seed

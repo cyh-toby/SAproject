@@ -5,6 +5,8 @@ import deadlock.model.Candidate;
 import deadlock.model.EventGraph;
 import deadlock.model.Expr;
 import deadlock.model.Program;
+import deadlock.model.SharedGraph;
+import deadlock.replay.SharedReplay;
 import deadlock.replay.WitnessChecker;
 import deadlock.replay.JavaReplay;
 import deadlock.smt.SmtEncoder;
@@ -22,7 +24,13 @@ public final class Analyzer {
     public enum Status { DEADLOCK, NO_DEADLOCK_WITHIN_BOUNDS, UNKNOWN }
 
     public record Result(Status status, String reason, EventGraph graph, Candidate witness,
-                         List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos, int javaPaths) {
+                         List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos, int javaPaths,
+                         SharedGraph.Details shared) {
+        public Result(Status status, String reason, EventGraph graph, Candidate witness,
+                      List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos, int javaPaths) {
+            this(status, reason, graph, witness, waits, elapsedNanos, solverNanos, javaPaths, null);
+        }
+
         public Result(Status status, String reason, EventGraph graph, Candidate witness,
                       List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos) {
             this(status, reason, graph, witness, waits, elapsedNanos, solverNanos, 0);
@@ -31,6 +39,47 @@ public final class Analyzer {
 
     public static Result analyze(Program program, Bounds bounds) {
         return analyze(program, bounds, Map.of(), 0);
+    }
+
+    public static Result analyzeShared(Program program, Bounds bounds) {
+        return analyzeShared(program, bounds, Map.of(), 0);
+    }
+
+    public static Result analyzeShared(Program program, Bounds bounds, Map<Integer, Integer> fixed,
+                                       long timeoutMillis) {
+        long start = System.nanoTime();
+        EventGraph graph = null;
+        String stage = "Shared Java expansion and SMT";
+        try {
+            var search = SmtEncoder.solveShared(program.javaExpansion(), bounds, timeoutMillis, fixed);
+            long solver = System.nanoTime() - start - search.expansionNanos();
+            var compiled = search.compiled();
+            graph = compiled.graph();
+            var candidate = search.result().candidate();
+            String reason = search.result().unknownReason();
+            var status = reason == null ? Status.NO_DEADLOCK_WITHIN_BOUNDS : Status.UNKNOWN;
+            List<WitnessChecker.Wait> waits = List.of();
+            Map<Integer, SharedGraph.Access> accesses = Map.of();
+            if (candidate != null) {
+                stage = "Shared Java replay";
+                if (fixed.entrySet().stream().anyMatch(e -> !candidate.inputs().get(e.getKey()).equals(e.getValue()))
+                        || program.javaExpansion().domainFor(fixed)
+                        .evaluate(candidate.inputs(), new IdentityHashMap<>()) == 0) {
+                    throw new IllegalArgumentException("Witness violates entry constraints");
+                }
+                var replay = SharedReplay.check(compiled, bounds, candidate);
+                waits = replay.waits();
+                accesses = replay.accesses();
+                status = Status.DEADLOCK;
+            }
+            var details = new SharedGraph.Details(compiled.readSlots(), compiled.removed(), compiled.merges(),
+                    search.candidates(), search.refinedReads(), accesses);
+            return new Result(status, reason == null ? "" : reason, graph, candidate, waits,
+                    System.nanoTime() - start, solver, 0, details);
+        } catch (Exception | LinkageError e) {
+            return new Result(Status.UNKNOWN, stage + " failed: " + e, graph, null, List.of(),
+                    System.nanoTime() - start, 0);
+        }
     }
 
     public static Result analyze(Program program, Bounds bounds, Map<Integer, Integer> fixedInputs,

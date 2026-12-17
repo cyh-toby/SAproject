@@ -35,9 +35,9 @@ SAMPLES = [
 ]
 
 
-def analyze(lib, work, classes, signature):
+def analyze(lib, work, classes, signature, shared):
     run = subprocess.run(["java", "-Djava.library.path=" + str(lib), "-cp", str(lib / "*"),
-                          "deadlock.Main", "analyze", str(classes), signature],
+                          "deadlock.Main", "analyze", str(classes), signature] + (["--shared"] if shared else []),
                          cwd=work, text=True, capture_output=True, timeout=90)
     if run.returncode:
         raise RuntimeError(run.stdout + run.stderr)
@@ -48,14 +48,15 @@ def analyze(lib, work, classes, signature):
     return status[1], reason[1] if reason else ""
 
 
-def analyze_lab(jar, work, source, owner, method, budget):
+def analyze_lab(jar, work, source, owner, method, budget, shared):
     """Run the course launcher on the untouched source under its package name."""
     root = work / "src"
     file = root.joinpath(*owner.split(".")).with_suffix(".java")
     file.parent.mkdir(parents=True)
     file.write_bytes(source)
     report = work / "report.txt"
-    options = f"deadlock=max-iterations:{budget}"
+    analysis = "deadlock-shared" if shared else "deadlock"
+    options = f"{analysis}=max-iterations:{budget}"
     if method.startswith("main("):
         # Preserve the published empty-command-line scenario, including JPF's default fork count.
         options += ";arg-count:0"
@@ -91,7 +92,7 @@ def probe(args, work, out):
         method = "m4()" if key == "startInside" else "main(java.lang.String[])"
         if args.lab_jar:
             status, size, reason = analyze_lab(args.lab_jar.resolve(), work / key, raw,
-                                               owner, method, args.max_iterations)
+                                               owner, method, args.max_iterations, args.shared)
             print(key, status, size, reason, flush=True)
             out.writerow([key, sha, path, hashlib.sha256(raw).hexdigest(), f"<{owner}: void {method}>",
                           args.max_iterations, status, size, reason])
@@ -115,7 +116,7 @@ def probe(args, work, out):
             subprocess.run(["javac", "-proc:none", "-encoding", "UTF-8", "-g", "--release", "17",
                             "-cp", str(classes), "-d", str(classes), str(java)], check=True, cwd=folder)
             signature = f"<{owner}: void {target}>"
-            status, reason = analyze(lib, folder, classes, signature)
+            status, reason = analyze(lib, folder, classes, signature, args.shared)
             print(key, mode, status, reason, flush=True)
             out.writerow([key, mode, sha, path, hashlib.sha256(raw).hexdigest(), signature, status, reason])
 
@@ -127,10 +128,13 @@ if __name__ == "__main__":
     parser.add_argument("--dist", type=Path, default=ROOT / "analyzer/build/install/analyzer")
     parser.add_argument("--lab-jar", type=Path, help="Use the Tai-e -a deadlock pass on original sources only")
     parser.add_argument("--max-iterations", type=int, default=4, help="Loop bound for --lab-jar")
+    parser.add_argument("--shared", action="store_true", help="Use the full shared Java SMT analysis")
     parser.add_argument("--out", type=Path)
     options = parser.parse_args()
     if options.out is None:
         name = "java-upstream.tsv" if options.lab_jar else "upstream.tsv"
+        if options.shared:
+            name = "shared-" + name
         options.out = ROOT / "analyzer/build/benchmarks" / name
     options.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=options.out.parent.resolve()) as tmp, \

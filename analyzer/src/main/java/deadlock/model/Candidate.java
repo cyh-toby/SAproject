@@ -10,5 +10,9 @@ public record Candidate(List<Integer> inputs, List<Step> prefix, List<Step> cycl
         cycle = List.copyOf(cycle);
     }
 
-    public record Step(int tid, Event.Kind kind, SourceSite site, int arg) {}
+    public record Step(int tid, Event.Kind kind, SourceSite site, int arg, int eventId) {
+        public Step(int tid, Event.Kind kind, SourceSite site, int arg) {
+            this(tid, kind, site, arg, -1);
+        }
+    }
 }

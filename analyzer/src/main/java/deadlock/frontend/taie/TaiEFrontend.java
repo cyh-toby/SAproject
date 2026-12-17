@@ -2,6 +2,7 @@ package deadlock.frontend.taie;
 
 import deadlock.model.Bounds;
 import deadlock.model.Program;
+import deadlock.model.SharedGraph;
 import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.cfg.CFG;
@@ -37,15 +38,27 @@ public final class TaiEFrontend {
     }
 
     public static synchronized Program load(Path classesDir, String entryOrClass, int argCount) {
+        return load(classesDir, entryOrClass, argCount, false);
+    }
+
+    public static synchronized Program loadShared(Path classesDir, String entryOrClass, int argCount) {
+        return load(classesDir, entryOrClass, argCount, true);
+    }
+
+    private static Program load(Path classesDir, String entryOrClass, int argCount, boolean forceJava) {
         open(classesDir, entryOrClass);
         var signature = entryOrClass.startsWith("<") ? entryOrClass :
                 JavaEntry.resolve(World.get(), entryOrClass, null);
         var entry = appMethods.get(signature);
-        if (JavaExpansion.accepts(entry)) {
+        if (forceJava && (entry == null || !entry.isStatic() || entry.isAbstract() || entry.isNative())) {
+            throw new IllegalArgumentException("Expected a static Java entry " + signature);
+        }
+        if (forceJava || JavaExpansion.accepts(entry)) {
             Path classes = root;
             var parameters = JavaParameters.of(entry, argCount);
             return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed) ->
-                    expandJava(classes, signature, parameters, bounds, fixed, seed)));
+                    expandJava(classes, signature, parameters, bounds, fixed, seed),
+                    (bounds, fixed, check) -> expandShared(classes, signature, parameters, bounds, fixed, check)));
         }
         if (methods == null) {
             var result = new HashMap<String, Program.Method>();
@@ -66,6 +79,12 @@ public final class TaiEFrontend {
         return new JavaExpansion(appMethods, bounds, seed).build(appMethods.get(signature), parameters, fixed);
     }
 
+    private static synchronized SharedGraph expandShared(Path classes, String signature,
+            JavaParameters parameters, Bounds bounds, Map<Integer, Integer> fixed, Program.ExpansionCheck check) {
+        open(classes, signature);
+        return new SharedExpansion(appMethods, bounds, check).compile(appMethods.get(signature), parameters, fixed);
+    }
+
     /** Use the world prepared by Tai-e's analysis manager. Never reset it inside a pass. */
     public static synchronized Program currentProgram(String signature) {
         return currentProgram(signature, -1);
@@ -82,6 +101,9 @@ public final class TaiEFrontend {
         return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed) -> {
             if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
             return new JavaExpansion(loaded, bounds, seed).build(entry, parameters, fixed);
+        }, (bounds, fixed, check) -> {
+            if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
+            return new SharedExpansion(loaded, bounds, check).compile(entry, parameters, fixed);
         }));
     }
 

@@ -10,7 +10,11 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
     }
 
     /** The seed selects one feasible path. Its guard covers all inputs with the same decisions. */
-    public record JavaExpansion(List<EventGraph.Input> inputs, Expr domain, TraceBuilder builder) {
+    public record JavaExpansion(List<EventGraph.Input> inputs, Expr domain, TraceBuilder builder,
+                                SharedBuilder sharedBuilder) {
+        public JavaExpansion(List<EventGraph.Input> inputs, Expr domain, TraceBuilder builder) {
+            this(inputs, domain, builder, null);
+        }
         public JavaExpansion {
             inputs = List.copyOf(inputs);
         }
@@ -29,6 +33,17 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
     }
 
     public record JavaPath(EventGraph graph, Expr guard) {}
+
+    @FunctionalInterface
+    public interface ExpansionCheck extends Runnable {
+        /** False only when the entry restrictions rule out this branch. */
+        default boolean possible(Expr guard) { return true; }
+    }
+
+    @FunctionalInterface
+    public interface SharedBuilder {
+        SharedGraph build(Bounds bounds, Map<Integer, Integer> fixed, ExpansionCheck check);
+    }
 
     @FunctionalInterface
     public interface TraceBuilder {

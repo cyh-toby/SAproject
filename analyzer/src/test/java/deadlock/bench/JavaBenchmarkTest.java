@@ -5,6 +5,7 @@ import deadlock.frontend.taie.TaiEFrontend;
 import deadlock.model.Bounds;
 import deadlock.model.Candidate;
 import deadlock.model.Event;
+import deadlock.model.Expr;
 import deadlock.model.Program;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -65,6 +67,12 @@ class JavaBenchmarkTest {
 
     private static String vector(List<Integer> inputs) {
         return inputs.stream().map(Object::toString).collect(Collectors.joining(","));
+    }
+
+    private static Analyzer.Result analyze(Program program, Map<Integer, Integer> fixed) {
+        return Boolean.getBoolean("deadlock.bench.shared")
+                ? Analyzer.analyzeShared(program, Bounds.DEFAULT, fixed, 10_000)
+                : Analyzer.analyze(program, Bounds.DEFAULT, fixed, 10_000);
     }
 
     private static void record(BufferedWriter out, List<String> issues, String name, String family,
@@ -132,7 +140,7 @@ class JavaBenchmarkTest {
                         assertEquals(program.javaExpansion().inputs().size(), inputs.size(), name);
                         for (int i = 0; i < inputs.size(); i++) constraints.put(i, inputs.get(i));
                     }
-                    var result = Analyzer.analyze(program, Bounds.DEFAULT, constraints, 10_000);
+                    var result = analyze(program, constraints);
                     record(out, issues, name, group, fixed ? vector(inputs) : "entry", expected, result, 0, () -> {
                         var w = result.witness();
                         assertEquals(size, w == null ? 0 : w.cycle().size());
@@ -191,7 +199,7 @@ class JavaBenchmarkTest {
 
     private static void compare(BufferedWriter out, List<String> issues, Program program, JavaScenario c,
                                 JavaScenario.Point fixed, boolean possible, int states) throws IOException {
-        var result = Analyzer.analyze(program, Bounds.DEFAULT, fixed == null ? Map.of() : fixed.fixed(), 10_000);
+        var result = analyze(program, fixed == null ? Map.of() : fixed.fixed());
         String query = fixed == null ? "entry" : fixed.x() + "," + fixed.y();
         record(out, issues, c.name(), c.family(), query, possible ? DEADLOCK : NO_DEADLOCK_WITHIN_BOUNDS,
                 result, states, () -> {
@@ -206,13 +214,13 @@ class JavaBenchmarkTest {
                         point = c.domain() == JavaScenario.Domain.NONE ? new JavaScenario.Point(0, 0)
                                 : new JavaScenario.Point(w.inputs().get(0), w.inputs().get(1));
                     }
-                    verify(c, c.oracle(point.x(), point.y()), result);
+                    verify(c, c.oracle(point.x(), point.y()), result, point);
                 });
     }
 
     // Labels are assigned in source allocation order. There is exactly one allocation per
     // lock, before any thread creation. Account separately for monitors and explicit locks.
-    private static void verify(JavaScenario c, ScheduleOracle oracle, Analyzer.Result r) {
+    private static void verify(JavaScenario c, ScheduleOracle oracle, Analyzer.Result r, JavaScenario.Point point) {
         var g = r.graph();
         var ids = g.events().stream().filter(e -> e.kind() == Event.Kind.REQUIRE)
                 .map(e -> Math.abs(e.arg().value())).distinct().sorted().toList();
@@ -222,34 +230,51 @@ class JavaBenchmarkTest {
         for (int i = 0; i < ids.size(); i++) {
             labels.put(c.explicit().contains(keys.get(i)) ? -ids.get(i) : ids.get(i), keys.get(i));
         }
-        assertEquals(oracle.scripts().size(), g.threadCount());
-        for (int tid = 0; tid < g.threadCount(); tid++) {
+        // The shared pass retains both arms. This corpus has no shared memory:
+        // a concrete entry vector determines the full local scripts and the
+        // active CREATEs. Number only their descendants in creation order.
+        var inputs = List.of(point.x(), point.y());
+        var threads = new HashMap<Integer, Integer>();
+        threads.put(0, 0);
+        var cache = new IdentityHashMap<Expr, Integer>();
+        var selected = new ArrayList<Event>();
+        for (var e : g.events()) {
+            if (!threads.containsKey(e.tid())) continue;
+            if (r.shared() != null && e.guard().evaluate(inputs, cache) == 0) continue;
+            if (e.kind() == Event.Kind.CREATE) assertNull(threads.put(e.arg().value(), threads.size()));
+            selected.add(e);
+        }
+        if (r.shared() == null) assertEquals(g.threadCount(), threads.size());
+        assertEquals(oracle.scripts().size(), threads.size());
+        for (int tid : threads.keySet()) {
             var actual = new ArrayList<Action>();
             boolean exited = false;
-            for (var e : g.events()) {
+            for (var e : selected) {
                 if (e.tid() != tid) continue;
                 assertFalse(exited);
                 int id = e.arg().value();
                 if (e.kind() == Event.Kind.EXIT) exited = true;
                 else actual.add(switch (e.kind()) {
-                    case CREATE -> start(id);
-                    case JOIN -> join(id);
+                    case CREATE -> start(threads.get(id));
+                    case JOIN -> join(threads.get(id));
                     case REQUIRE -> take(labels.get(id));
                     case RELEASE -> drop(labels.get(id));
                     default -> throw new AssertionError("Unexpected event " + e);
                 });
             }
             assertTrue(exited);
-            assertEquals(oracle.scripts().get(tid), actual, "Thread " + tid);
+            assertEquals(oracle.scripts().get(threads.get(tid)), actual, "Thread " + tid);
         }
         var w = r.witness();
-        if (w != null) assertTrue(oracle.accepts(moves(w.prefix(), labels), moves(w.cycle(), labels)),
+        if (w != null) assertTrue(oracle.accepts(moves(w.prefix(), labels, threads), moves(w.cycle(), labels, threads)),
                 "Independent replay rejected this input, schedule or waiting cycle");
     }
 
-    private static List<Move> moves(List<Candidate.Step> steps, Map<Integer, Integer> labels) {
-        return steps.stream().map(s -> new Move(s.tid(), Kind.valueOf(s.kind().name()), switch (s.kind()) {
+    private static List<Move> moves(List<Candidate.Step> steps, Map<Integer, Integer> labels,
+                                    Map<Integer, Integer> threads) {
+        return steps.stream().map(s -> new Move(threads.get(s.tid()), Kind.valueOf(s.kind().name()), switch (s.kind()) {
             case REQUIRE, RELEASE -> labels.get(s.arg());
+            case CREATE, JOIN -> threads.get(s.arg());
             default -> s.arg();
         })).toList();
     }
