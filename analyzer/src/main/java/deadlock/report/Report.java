@@ -26,6 +26,10 @@ public final class Report {
         if (!result.reason().isEmpty()) out.println("Reason: " + result.reason());
         var graph = result.graph();
         if (graph == null) return;
+        if (graph.javaThreads()) {
+            out.println("Java thread and monitor analysis" +
+                    (entry.endsWith(" main(java.lang.String[])>") ? " (empty String[] args)" : ""));
+        }
         var events = graph.events();
         out.printf(Locale.ROOT, "Potential threads=%d  events=%d  ITE=%d  analysis=%.1fms  SMT=%.1fms%n",
                 graph.threadCount(), events.size(), iteCount(events),
@@ -36,15 +40,15 @@ public final class Report {
             for (int i = 0; i < witness.inputs().size(); i++) {
                 input.add(graph.inputs().get(i).name() + "=" + witness.inputs().get(i));
             }
-            out.println(input);
+            out.println(graph.javaThreads() && graph.inputs().isEmpty() ? "H=0  event replay OK" : input);
             int sequence = -witness.prefix().size();
             var values = new IdentityHashMap<Expr, Integer>();
             for (Step step : witness.prefix()) {
-                String description = operation(step);
+                String description = operation(step, graph.javaThreads());
                 if (step.kind() == Event.Kind.CREATE && !graph.threads().isEmpty()) {
                     var child = graph.threads().get(step.arg());
                     var args = child.args().stream().map(e -> e.evaluate(witness.inputs(), values)).toList();
-                    description += " " + child.entry() + " args=" + args;
+                    description += " " + child.entry() + (graph.javaThreads() ? "" : " args=" + args);
                 }
                 out.printf("%4d  T%d  %s  %s%n", sequence++, step.tid(), description, step.site());
             }
@@ -52,8 +56,9 @@ public final class Report {
             for (var wait : result.waits()) {
                 Step request = wait.request();
                 String label = wait.acquisition() == null ? "join" : "lock " + request.arg();
+                if (graph.javaThreads() && wait.acquisition() != null) label = resource(request);
                 cycle.append(" --").append(label).append("--> T").append(wait.owner());
-                out.printf("   H  T%d  %s  %s  -> T%d%s%n", request.tid(), operation(request),
+                out.printf("   H  T%d  %s  %s  -> T%d%s%n", request.tid(), operation(request, graph.javaThreads()),
                         request.site(), wait.owner(), wait.acquisition() == null ? ""
                                 : " acquired at " + wait.acquisition().site());
             }
@@ -72,10 +77,14 @@ public final class Report {
         }
     }
 
-    private static String operation(Step step) {
+    private static String resource(Step step) {
+        return step.arg() < 0 ? "ReentrantLock #" + -step.arg() : "monitor #" + step.arg();
+    }
+
+    private static String operation(Step step, boolean javaThreads) {
         return switch (step.kind()) {
             case CREATE, JOIN -> step.kind() + "(T" + step.arg() + ")";
-            case REQUIRE, RELEASE -> step.kind() + "(" + step.arg() + ")";
+            case REQUIRE, RELEASE -> step.kind() + "(" + (javaThreads ? resource(step) : step.arg()) + ")";
             default -> step.kind().name();
         };
     }

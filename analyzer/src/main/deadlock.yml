@@ -1,0 +1,10 @@
+- description: Bounded Java thread and lock deadlock detection
+  analysisClass: pku.DeadlockAnalysis
+  id: deadlock
+  options:
+    entry: null
+    max-call-depth: 4
+    max-iterations: 4
+    max-thread-depth: 3
+    max-threads: 16
+    timeout-ms: 30000

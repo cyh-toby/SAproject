@@ -1,6 +1,7 @@
 package deadlock;
 
 import deadlock.frontend.taie.TaiEFrontend;
+import deadlock.frontend.JavaSource;
 import deadlock.model.Bounds;
 import deadlock.report.Report;
 import picocli.CommandLine;
@@ -9,6 +10,7 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -16,6 +18,12 @@ import java.util.Map;
         description = "Inspect Java bytecode or search for bounded circular waits.")
 public final class Main {
     public static void main(String[] args) {
+        // Keep the lab's normal -cp ... -m ... -a ... interface, including other Tai-e passes.
+        if (args.length > 0 && args[0].startsWith("-") && Arrays.stream(args).anyMatch(
+                s -> s.equals("-a") || s.equals("--analysis") || s.startsWith("--analysis="))) {
+            pascal.taie.Main.main(args);
+            return;
+        }
         var cli = new CommandLine(new Main());
         cli.setExecutionExceptionHandler((error, command, parsed) -> {
             command.getErr().println(error.getMessage());
@@ -42,10 +50,10 @@ public final class Main {
 
     @Command(name = "analyze", mixinStandardHelpOptions = true, showDefaultValues = true,
             description = "Search for a circular wait and replay the witness.")
-    void analyze(@Parameters(index = "0", paramLabel = "CLASSES",
-                         description = "Root directory of the compiled application classes.") Path classes,
-                 @Parameters(index = "1", paramLabel = "SIGNATURE",
-                         description = "Static entry, e.g. <Demo: void main(int)>.") String signature,
+    void analyze(@Parameters(index = "0", paramLabel = "SOURCE_OR_CLASSES",
+                         description = "Single Java source or root directory of compiled classes.") Path classes,
+                 @Parameters(index = "1", arity = "0..1", paramLabel = "ENTRY",
+                         description = "Main class or full static signature. Optional for a single source.") String signature,
                  @Option(names = "--max-call-depth", defaultValue = "4", paramLabel = "N",
                          description = "Nested ordinary calls per thread.") int callDepth,
                  @Option(names = "--max-iterations", defaultValue = "4", paramLabel = "N",
@@ -57,18 +65,26 @@ public final class Main {
                  @Option(names = "--timeout-ms", defaultValue = "30000", paramLabel = "MS",
                          description = "Solver timeout in milliseconds per query group (0 disables).") long timeout,
                  @Option(names = "--input", split = ",", paramLabel = "INDEX=VALUE",
-                         description = "Fix zero-based input arguments, e.g. --input 0=1,1=-2.") Map<Integer, Integer> fixed) {
+                         description = "Fix zero-based input arguments, e.g. --input 0=1,1=-2.") Map<Integer, Integer> fixed)
+            throws java.io.IOException {
         var bounds = new Bounds(callDepth, iterations, threadDepth, threads);
         if (timeout < 0) throw new IllegalArgumentException("Timeout must be nonnegative");
         if (fixed == null) fixed = Map.of();
-        Analyzer.Result result;
-        try {
-            var program = TaiEFrontend.load(classes, signature);
-            result = Analyzer.analyze(program, bounds, fixed, timeout);
-        } catch (RuntimeException | LinkageError e) {
-            result = new Analyzer.Result(Analyzer.Status.UNKNOWN, "Front end failed: " + e,
-                    null, null, List.of(), 0, 0);
+        try (var source = classes.toString().endsWith(".java") ? JavaSource.compile(classes) : null) {
+            if (signature == null) {
+                if (source == null) throw new IllegalArgumentException("Specify a main class or method signature");
+                signature = source.mainClass();
+            }
+            if (!signature.startsWith("<")) signature = "<" + signature + ": void main(java.lang.String[])>";
+            Analyzer.Result result;
+            try {
+                var program = TaiEFrontend.load(source == null ? classes : source.classes(), signature);
+                result = Analyzer.analyze(program, bounds, fixed, timeout);
+            } catch (RuntimeException | LinkageError e) {
+                result = new Analyzer.Result(Analyzer.Status.UNKNOWN, "Front end failed: " + e,
+                        null, null, List.of(), 0, 0);
+            }
+            Report.print(System.out, signature, bounds, fixed, result);
         }
-        Report.print(System.out, signature, bounds, fixed, result);
     }
 }

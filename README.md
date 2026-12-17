@@ -1,16 +1,54 @@
 # SAproject · Java 有界死锁分析
 
-给定 Java 17 字节码和一个静态入口，分析器寻找一组输入和一段可执行的调度，使至少一组线程形成循环等待。它支持不可重入锁、创建线程和 `join` 的混合等待环。其他线程仍可运行。判定语义和验收用例见[架构设计](架构.md)。
+这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。直接输入普通 Java 源码或类文件，从 `main(String[])` 搜索能使至少一组线程循环等待的调度。目标程序不需要引入项目的类或标记函数，分析时不会执行目标程序的 `main`。
 
-## 运行示例
+## 用 Tai-e 分析普通 Java 程序
 
 使用 x64 或 ARM64 的 JDK 17，在仓库根目录运行以下 PowerShell 命令。首次构建需联网下载 Gradle、插件和 Maven 依赖。Linux 和 macOS 将 `.\gradlew.bat` 换成 `./gradlew`。
 
+快速体验可直接运行 `.\gradlew.bat demo`。它分析普通的 [JoinWhileHolding.java](analyzer/src/test/pku/JoinWhileHolding.java)，报告写到 `analyzer/build/demo.txt`。需要自己指定输入时，按课程格式运行下面两个命令。
+
 ```powershell
-.\gradlew.bat check demo
+.\gradlew.bat run --args="-cp analyzer/src/test/pku -m LockOrder -a deadlock --output build/lock-order.txt"
+.\gradlew.bat run --args="-cp analyzer/src/test/pku -m Ordered -a deadlock --output build/ordered.txt"
 ```
 
-`check` 运行测试，`demo` 单独编译 [Demo.java](analyzer/src/subjects/java/Demo.java)，随后分析 `<Demo: void main(int)>`。这是普通静态方法，Tai-e 的 `main class was not given` 提示不影响加载。下面是一次运行的输出节选。
+第一个命令读取 [LockOrder.java](analyzer/src/test/pku/LockOrder.java)。两个普通的 `Thread` 分别以相反顺序进入两层 `synchronized`，报告会列出持锁位置、被阻塞的位置和等待环。第二个命令分析 [Ordered.java](analyzer/src/test/pku/Ordered.java)，两个线程都以同一顺序申请，结果为界内无环。还可以将主类换成 [JoinWhileHolding](analyzer/src/test/pku/JoinWhileHolding.java) 或 [ReentrantPair](analyzer/src/test/pku/ReentrantPair.java)。
+
+`-cp` 指向包目录的根，`-m` 使用完整类名。例如 `src/foo/Main.java` 中的 `package foo;` 对应 `-cp src -m foo.Main`。也可以使用已编译类目录，框架会优先读同名的类文件。多次分析时可以只构建一次，在项目根目录执行下列命令。
+
+```powershell
+.\gradlew.bat fatJar
+java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-deadlock.jar -cp analyzer/src/test/pku -m JoinWhileHolding -a deadlock --output build/join.txt
+```
+
+默认报告写入 `result.txt`。以 `-a "deadlock=max-iterations:12;max-threads:24"` 覆盖界限。支持下表中的五个数字选项，去掉前导 `--` 后使用。若想分析同类中的无参 `static void scenario()`，可传 `-a deadlock=entry:scenario`，分析从新进程的初始状态开始。
+
+### 支持范围
+
+- 默认令 `main` 的 `String[]` 长度为 0，普通语句沿确定的值和对象身份展开，SMT 搜索各线程调度。这里不对所有命令行输入做量化。
+- 支持对象、实例方法、构造器、确定长度的一维数组、线程私有数据、发布后只读的字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。
+- `synchronized` 代码块、实例同步方法、静态同步方法及默认构造的 `ReentrantLock.lock/unlock` 均按可重入语义建模。一个对象的内置监视器和它作为显式锁时的状态各自独立。
+- 假设无异步中断、无外部取消、常规控制台输出正常结束，有限 `sleep` 不引入等待边。只分析受支持的正常路径。可能抛出的未建模操作、并发修改共享字段、并发类初始化、等待通知、定时等待、显式使用线程对象监视器、线程池和未知库调用等会截断对应路径。超出普通指令展开资源限额也报告覆盖缺口。
+- 见证按前端生成的局部事件顺序独立重放，重新检查锁所有权、线程生命周期、预算和环。重放不重新执行 Java 字节码。更多细节见[架构设计](架构.md)和[原版 Java 基准](benchmarks/JAVA.md)。
+
+### 单文件和编译目录
+
+安装后的命令也可以直接接受一个独立源文件，自动定位唯一的主类。单文件编译禁用注解处理，不解析相邻源码。多文件项目可先用 `javac -g --release 17` 编译。
+
+```powershell
+.\gradlew.bat installDist
+$cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
+& $cli analyze analyzer/src/test/pku/ReentrantPair.java
+javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
+& $cli analyze build/classes LockOrder
+```
+
+## 另一个入口用于符号输入实验
+
+保留了早期 `Sync` 模型和符号输入测试，便于构造与 Java 监视器语义不同的不可重入锁实验。运行 `.\gradlew.bat check demoSync` 即可查看。
+
+`check` 运行测试，`demoSync` 单独编译 [Demo.java](analyzer/src/subjects/java/Demo.java)，随后分析 `<Demo: void main(int)>`。这是普通静态方法，Tai-e 的 `main class was not given` 提示不影响加载。下面是一次运行的输出节选。
 
 ```text
 DEADLOCK  <Demo: void main(int)>
@@ -57,13 +95,13 @@ $classes = 'analyzer\build\classes\java\subjects'
 
 ### 结果解释
 
-- **`DEADLOCK`**　存在经独立具体解释器重放验证的输入、事件前缀和等待环。仅需一组可行调度。
+- **`DEADLOCK`**　存在通过重放验证的事件前缀和等待环。仅需一组可行调度。
 - **`NO_DEADLOCK_WITHIN_BOUNDS`**　在给定输入约束、展开界限和支持的语义内查完且无环。不能据此推断无界安全。
 - **`UNKNOWN`**　没有可重放的见证，且仍有可达的未支持行为、潜在线程生成缺口、无效释放或句柄、超时等问题。原因见 `Reason`。
 
 `Potential CUT` 列出静态展开的截断位置和路径条件。它可能位于未选中的分支。超出调用、循环或线程深度的边不能继续执行；生成名额造成的可达遗漏会影响否定结论。
 
-## 分析自己的程序
+## 编写自定义 Sync 模型
 
 1. 参考 [Demo.java](analyzer/src/subjects/java/Demo.java) 声明 `Sync` 及其 `Target` 接口。允许带包名的 `Sync`。四个 `static native` 方法仅用作分析标记，无需编写原生实现。不要直接执行样例。
 2. 用 `javac -g --release 17 -encoding UTF-8 -d classes Demo.java` 编译。将所有待分析类置于同一个类目录；保留调试信息有助于定位源码。
@@ -95,6 +133,8 @@ $classes = 'analyzer\build\classes\java\subjects'
 
 | 位置 | 职责 |
 |---|---|
+| [DeadlockAnalysis](analyzer/src/main/java/pku/DeadlockAnalysis.java) 与 [deadlock.yml](analyzer/src/main/deadlock.yml) | 注册课程式分析，从当前 World 读取主方法，返回结果并输出报告 |
+| [JavaExpansion](analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 和 [JavaReplay](analyzer/src/main/java/deadlock/replay/JavaReplay.java) | 普通 Java 对象、线程、监视器和事件重放 |
 | [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行与分析流程，判定三种结果 |
 | [frontend.taie](analyzer/src/main/java/deadlock/frontend/taie/) | 构建 World、提取正常 CFG、识别原语与循环体入口，转换为独立指令 |
 | [model](analyzer/src/main/java/deadlock/model/) | 程序、符号表达式、事件、线程实例、界限和候选见证 |

@@ -30,6 +30,43 @@ val jarName = "${metadata.getProperty("projectArtifactId")}-all-${metadata.getPr
 val taieJar = files(taie.resolve("build/$jarName")).builtBy(buildTaiE)
 val nativeDir = taie.resolve("build/smt-native")
 
+// Tai-e reads a single classpath resource for all passes. Keep the original
+// registry intact, appending the project entry during the build.
+val registry = tasks.register("generateAnalysisRegistry") {
+    val original = taie.resolve("src/main/resources/tai-e-analyses.yml")
+    val extension = file("src/main/deadlock.yml")
+    val merged = layout.buildDirectory.file("generated/registry/tai-e-analyses.yml")
+    inputs.files(original, extension)
+    outputs.file(merged)
+    doLast {
+        val output = merged.get().asFile
+        output.parentFile.mkdirs()
+        output.writeText(original.readText().trimEnd() + "\n\n" + extension.readText())
+    }
+}
+
+tasks.processResources {
+    from(registry)
+}
+
+val prepareSmt = tasks.register<Sync>("prepareSmt") {
+    from(files(nativeDir).builtBy(buildTaiE))
+    into(layout.buildDirectory.dir("smt-native"))
+}
+
+tasks.register<Jar>("fatJar") {
+    group = "build"
+    description = "Build the course-style Tai-e launcher with the deadlock analysis."
+    dependsOn(buildTaiE, prepareSmt)
+    archiveFileName.set("tai-e-deadlock.jar")
+    destinationDirectory.set(layout.buildDirectory)
+    manifest { attributes["Main-Class"] = "pascal.taie.Main" }
+    from(sourceSets.main.get().output)
+    from(zipTree(taie.resolve("build/$jarName"))) {
+        exclude("tai-e-analyses.yml", "META-INF/MANIFEST.MF")
+    }
+}
+
 // JavaSMT also looks for the platform libraries alongside its JAR in a distribution.
 distributions.main {
     contents {
@@ -64,6 +101,8 @@ tasks.withType<Test>().configureEach {
     inputs.dir(subjectClasses)
     inputs.dir(nativeDir)
     systemProperty("subjects.dir", subjectClasses.get().asFile.absolutePath)
+    inputs.dir(file("src/test/pku"))
+    systemProperty("pku.dir", file("src/test/pku").absolutePath)
     systemProperty("java.library.path", nativeDir.absolutePath)
 }
 
@@ -113,6 +152,15 @@ tasks.register<JavaExec>("loopBenchmark") {
 }
 
 tasks.register<JavaExec>("demo") {
+    group = "application"
+    description = "Analyze an unmodified Java program with the Tai-e deadlock pass."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("pascal.taie.Main")
+    args("-cp", file("src/test/pku").absolutePath, "-m", "JoinWhileHolding",
+        "-a", "deadlock", "--output", layout.buildDirectory.file("demo.txt").get().asFile.absolutePath)
+}
+
+tasks.register<JavaExec>("demoSync") {
     group = "application"
     description = "Find and replay the J1 lock/join deadlock."
     inputs.dir(subjectClasses)

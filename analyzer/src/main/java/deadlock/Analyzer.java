@@ -6,6 +6,7 @@ import deadlock.model.EventGraph;
 import deadlock.model.Expr;
 import deadlock.model.Program;
 import deadlock.replay.WitnessChecker;
+import deadlock.replay.JavaReplay;
 import deadlock.smt.SmtEncoder;
 import deadlock.symbolic.EventGraphBuilder;
 
@@ -34,9 +35,11 @@ public final class Analyzer {
         EventGraph graph = null;
         String stage = "expansion";
         try {
-            graph = new EventGraphBuilder(program, bounds).build(fixedInputs);
+            graph = program.javaExpansion() == null
+                    ? new EventGraphBuilder(program, bounds).build(fixedInputs)
+                    : program.javaExpansion().build(bounds, fixedInputs);
             // Pay for extra SAT checks only if unreachable creations might exhaust the cap.
-            if (graph.events().stream().anyMatch(e -> "MAX_THREADS".equals(e.reason()))) {
+            if (!graph.javaThreads() && graph.events().stream().anyMatch(e -> "MAX_THREADS".equals(e.reason()))) {
                 var cache = new IdentityHashMap<Expr, Boolean>();
                 graph = new EventGraphBuilder(program, bounds, (inputs, guard) ->
                         guard == Expr.ONE || guard != Expr.ZERO && cache.computeIfAbsent(guard,
@@ -48,7 +51,9 @@ public final class Analyzer {
             solverTime = System.nanoTime() - solverStart;
             if (result.candidate() != null) {
                 stage = "witness replay";
-                var waits = WitnessChecker.check(program, bounds, result.candidate());
+                var waits = graph.javaThreads()
+                        ? JavaReplay.check(graph, bounds, result.candidate())
+                        : WitnessChecker.check(program, bounds, result.candidate());
                 return new Result(Status.DEADLOCK, "", graph, result.candidate(), waits,
                         System.nanoTime() - start, solverTime);
             }

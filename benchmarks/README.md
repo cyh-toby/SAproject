@@ -1,5 +1,7 @@
 # Java 死锁基准
 
+**现在可直接用 `-a deadlock` 分析普通 Java 源码。** 见[原版运行记录](JAVA.md)。下面的脚本模型用于额外的带标签回归与交错穷举。
+
 **推荐用 [Java-Deadlocks](https://github.com/abelunibo/Java-Deadlocks/tree/a6a24359e7a337c870400dfa3a7bf000e399f062) 挑小案例，用本目录的 `Sync` 版本做回归。** JPF 补充六线程环和多次等待，jcstress 和 CERT 提供无环对照。直接编译上游样例得到的兼容性记录与改写后的正确性数据分开保存。参见[本次结果](RESULTS.md)和[项目语义](../架构.md)。
 
 ## 快速运行
@@ -102,4 +104,4 @@ git clone --no-checkout https://github.com/javapathfinder/jpf-core.git build/jpf
 python benchmarks/probe.py --jd build/java-deadlocks --jpf build/jpf-core
 ```
 
-输出为 `analyzer/build/benchmarks/upstream.tsv`。`original` 为上游源码，`no-args` 只删除未使用的 `main` 参数。两者都记录最先遇到的限制。还可用 `--dist` 指定另一份安装目录、`--out` 指定输出文件。只做常规回归、调度和循环测试时无需 Python。汇总或复查上游使用 Python 3.9+ 标准库。
+输出为 `analyzer/build/benchmarks/upstream.tsv`。`original` 为上游源码，`no-args` 只删除未使用的 `main` 参数。还可用 `--dist` 指定另一份安装目录、`--out` 指定输出文件。仓库中的 [upstream.tsv](results/upstream.tsv) 是引入普通 Java 前端之前的历史记录。使用当前版本会得到新的判定。只做常规回归、调度和循环测试时无需 Python。汇总或复查上游使用 Python 3.9+ 标准库。

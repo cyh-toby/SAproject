@@ -191,6 +191,10 @@ final class MethodLowering {
         return method;
     }
 
+    static boolean isMarker(JMethod method) {
+        return method != null && LOOP_MARKER.equals(method.getSignature()) && classify(method) == Op.ITER;
+    }
+
     private static Op classify(JMethod method) {
         if (method == null || !method.isStatic() || !method.isApplication()) return Op.UNSUPPORTED;
         if (!method.isNative()) return Op.CALL;

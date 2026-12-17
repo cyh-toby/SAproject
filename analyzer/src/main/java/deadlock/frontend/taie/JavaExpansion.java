@@ -1,0 +1,494 @@
+package deadlock.frontend.taie;
+
+import deadlock.model.Bounds;
+import deadlock.model.Event;
+import deadlock.model.EventGraph;
+import deadlock.model.Expr;
+import deadlock.model.SourceSite;
+import pascal.taie.World;
+import pascal.taie.ir.exp.FieldAccess;
+import pascal.taie.ir.exp.InstanceFieldAccess;
+import pascal.taie.ir.exp.InvokeDynamic;
+import pascal.taie.ir.exp.InvokeInstanceExp;
+import pascal.taie.ir.exp.MethodHandle;
+import pascal.taie.ir.exp.NewArray;
+import pascal.taie.ir.exp.NewInstance;
+import pascal.taie.ir.proginfo.MethodRef;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.LoadField;
+import pascal.taie.ir.stmt.Monitor;
+import pascal.taie.ir.stmt.New;
+import pascal.taie.ir.stmt.Return;
+import pascal.taie.ir.stmt.StoreField;
+import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.Modifier;
+import pascal.taie.language.classes.Subsignature;
+import pascal.taie.language.type.ArrayType;
+import pascal.taie.language.type.BooleanType;
+import pascal.taie.language.type.ClassType;
+import pascal.taie.language.type.IntType;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static deadlock.frontend.taie.JavaHeap.*;
+import static deadlock.model.Event.Kind.*;
+
+/**
+ * Interpret normal Tai-e IR paths for a closed program with concrete arguments.
+ * All interleavings of the resulting synchronization events are left to SMT.
+ * A path stops BEFORE an operation whose effect depends on an unmodelled value.
+ */
+final class JavaExpansion {
+    private static final String THREAD = "java.lang.Thread";
+    private static final String OBJECT = "java.lang.Object";
+    private static final String REENTRANT = "java.util.concurrent.locks.ReentrantLock";
+    private static final String MAIN = "void main(java.lang.String[])";
+
+    private final Map<String, JMethod> methods;
+    private final Bounds bounds;
+    private final JavaHeap heap = new JavaHeap();
+    private final Map<String, JavaFrame.Code> code = new HashMap<>();
+    private final Set<String> initialized = new HashSet<>();
+    private final List<Event> events = new ArrayList<>();
+    private final List<Task> tasks = new ArrayList<>();
+    private int instructions;
+
+    JavaExpansion(Map<String, JMethod> methods, Bounds bounds) {
+        this.methods = methods;
+        this.bounds = bounds;
+    }
+
+    static boolean accepts(JMethod entry) {
+        if (entry == null || !entry.isStatic() || entry.isNative() || entry.isAbstract()) return false;
+        if (MAIN.equals(entry.getSubsignature().toString())) return true;
+        // Keep existing symbolic Sync programs on the original front end.
+        return usesJava(entry, new HashSet<>());
+    }
+
+    private static boolean usesJava(JMethod method, Set<String> visited) {
+        if (!method.isApplication() || method.isNative() || method.isAbstract()
+                || !visited.add(method.getSignature())) return false;
+        if (Modifier.hasSynchronized(method.getModifiers())) return true;
+        for (var stmt : method.getIR()) {
+            if (stmt instanceof Monitor) return true;
+            if (stmt instanceof Invoke call && !call.isDynamic()) {
+                var owner = call.getMethodRef().getDeclaringClass();
+                if (owner.getName().equals(THREAD) || owner.getName().equals(REENTRANT)
+                        || owner.getName().equals("java.util.concurrent.locks.Lock")) return true;
+                if (owner.isApplication()) {
+                    var target = call.getMethodRef().resolveNullable();
+                    if (target != null && usesJava(target, visited)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    EventGraph build(JMethod method, Map<Integer, Integer> fixed) {
+        var inputs = new ArrayList<EventGraph.Input>();
+        var args = new ArrayList<Object>();
+        if (MAIN.equals(method.getSubsignature().toString())) {
+            if (!fixed.isEmpty()) throw unsupported("main(String[]) is analyzed with an empty argument array");
+            args.add(heap.array((ArrayType) method.getParamType(0), 0, 0));
+        } else {
+            if (fixed.size() != method.getParamCount()) throw unsupported("ordinary Java entry needs --input for each parameter");
+            for (int i = 0; i < method.getParamCount(); i++) {
+                var type = method.getParamType(i);
+                boolean bool = type instanceof BooleanType;
+                Integer value = fixed.get(i);
+                if (!(bool || type instanceof IntType) || value == null || bool && value != 0 && value != 1) {
+                    throw unsupported("expected a fixed int or boolean at parameter " + i);
+                }
+                inputs.add(new EventGraph.Input("arg" + i, bool));
+                args.add(value);
+            }
+        }
+        var main = heap.allocate(World.get().getTypeSystem().getClassType(THREAD), 0);
+        tasks.add(new Task(null, main, new Target(method, null, args)));
+        for (int i = 0; i < tasks.size(); i++) tasks.get(i).expand();
+        var descriptions = tasks.stream().map(t -> new EventGraph.ThreadInstance(t.tid, t.parent,
+                t.target == null ? "<java.lang.Thread: void run()>" : t.target.method().getSignature(),
+                List.of())).toList();
+        return new EventGraph(inputs, events, tasks.size(), descriptions, true);
+    }
+
+    private static boolean isThread(Ref object) {
+        return World.get().getTypeSystem().isSubtype(World.get().getTypeSystem().getClassType(THREAD), object.type);
+    }
+
+    private static JMethod dispatch(Ref receiver, MethodRef ref) {
+        var declared = ref.resolveNullable();
+        if (declared == null) throw unsupported("unresolved method " + ref);
+        // javac 17 also uses invokevirtual for calls to private methods.
+        if (declared.isPrivate() || declared.isFinal()) return declared;
+        var target = World.get().getClassHierarchy().dispatch(receiver.type, ref);
+        if (target == null) throw unsupported("unresolved dispatch " + ref);
+        if (!declared.isPublic() && !declared.isProtected() && target != declared
+                && !packageName(declared).equals(packageName(target))) {
+            throw unsupported("cross-package dispatch of " + ref);
+        }
+        return target;
+    }
+
+    private static String packageName(JMethod method) {
+        String owner = method.getDeclaringClass().getName();
+        return owner.substring(0, owner.lastIndexOf('.') + 1);
+    }
+
+    private static final class Truncated extends RuntimeException {}
+
+    private final class Task {
+        final int tid = tasks.size();
+        final int parent;
+        final int depth;
+        final Ref thread;
+        final Target target;
+        final Map<Ref, Integer> handles;
+        final Map<Integer, Integer> holds = new HashMap<>();
+        int iterations;
+        boolean initializing;
+        SourceSite site;
+
+        Task(Task caller, Ref thread, Target target) {
+            this.thread = thread;
+            this.target = target;
+            parent = caller == null ? -1 : caller.tid;
+            depth = caller == null ? 0 : caller.depth + 1;
+            handles = caller == null ? new HashMap<>() : new HashMap<>(caller.handles);
+            handles.put(thread, tid);
+        }
+
+        void expand() {
+            site = new SourceSite(target == null ? "<java.lang.Thread: void run()>" : target.method().getSignature(),
+                    -1, -1, List.of(), 0);
+            try {
+                if (target != null) execute(target, List.of());
+                emit(EXIT, 0);
+            } catch (Truncated ignored) {
+                // Stop at the configured bound, with no artificial thread exit.
+            } catch (UnsupportedOperationException e) {
+                events.add(new Event(events.size(), tid, CUT, site, Expr.ONE, Expr.ZERO, true, e.getMessage()));
+            }
+        }
+
+        private void emit(Event.Kind kind, int arg) {
+            events.add(new Event(events.size(), tid, kind, site, Expr.ONE, Expr.constant(arg), false, ""));
+        }
+
+        private void truncate(String reason) {
+            events.add(new Event(events.size(), tid, CUT, site, Expr.ONE, Expr.ZERO, false, reason));
+            throw new Truncated();
+        }
+
+        private void enterLoop() {
+            if (iterations >= bounds.maxIterations()) truncate("MAX_TOTAL_LOOP_ITERATIONS");
+            emit(ITER, 0);
+            iterations++;
+        }
+
+        private void lock(int id, boolean enter) {
+            int count = holds.getOrDefault(id, 0);
+            if (enter) {
+                if (count == 0) emit(REQUIRE, id);
+                holds.put(id, count + 1);
+            } else {
+                if (count == 0) throw unsupported("unlock without ownership");
+                if (count == 1) emit(RELEASE, id);
+                holds.put(id, count - 1);
+            }
+        }
+
+        private void monitor(Ref receiver, boolean enter) {
+            // Thread.join uses the target's own monitor internally.
+            if (isThread(receiver) || receiver.lambda != null || receiver.type.getName().equals("java.io.PrintStream")) {
+                throw unsupported("unsupported monitor on " + receiver.type);
+            }
+            lock(receiver.id, enter);
+        }
+
+        private void initialize(JClass owner) {
+            if (!owner.isApplication() || !initialized.add(owner.getName())) return;
+            var old = site;
+            boolean nested = initializing;
+            boolean success = false;
+            try {
+                if (owner.getSuperClass() != null) initialize(owner.getSuperClass());
+                checkInterfaces(owner);
+                var clinit = owner.getClinit();
+                if (clinit != null) {
+                    if (tasks.size() > 1) throw unsupported("concurrent class initialization of " + owner);
+                    initializing = true;
+                    execute(new Target(clinit, null, List.of()), List.of());
+                }
+                success = true;
+            } finally {
+                if (!success) initialized.remove(owner.getName());
+                else site = old;
+                initializing = nested;
+            }
+        }
+
+        private void checkInterfaces(JClass owner) {
+            for (var iface : owner.getInterfaces()) {
+                if (!iface.isApplication()) continue;
+                if (iface.getClinit() != null) throw unsupported("interface initialization of " + iface);
+                checkInterfaces(iface);
+            }
+        }
+
+        private Object execute(Target target, List<Integer> calls) {
+            var method = methods.get(target.method().getSignature());
+            if (method == null || method.isAbstract() || method.isNative()) {
+                throw unsupported("Java call " + target.method());
+            }
+            if (calls.size() > bounds.maxCallDepth()) truncate("MAX_CALL_DEPTH");
+            if (method.isStatic()) initialize(method.getDeclaringClass());
+            var body = code.computeIfAbsent(method.getSignature(), k -> JavaFrame.Code.of(method));
+            var frame = new JavaFrame(body, target, calls);
+            var sync = Modifier.hasSynchronized(method.getModifiers());
+            Ref implicit = null;
+            if (sync) {
+                site = frame.site(iterations);
+                implicit = method.isStatic() ? heap.classObject(method.getDeclaringClass().getType()) : ref(target.receiver());
+                monitor(implicit, true);
+            }
+            while (true) {
+                site = frame.site(iterations);
+                if (++instructions > 200_000) throw unsupported("Java expansion instruction limit");
+                for (int i = frame.entries(); i > 0; i--) enterLoop();
+                var stmt = frame.stmt;
+                if (stmt instanceof Return ret) {
+                    if (sync) monitor(implicit, false);
+                    return ret.getValue() == null ? null : frame.value(ret.getValue());
+                } else if (stmt instanceof Monitor m) {
+                    monitor(ref(frame.value(m.getObjectRef())), m.isEnter());
+                } else if (stmt instanceof New n) {
+                    frame.locals.put(n.getLValue(), allocate(frame, n));
+                } else if (stmt instanceof LoadField load) {
+                    var access = load.getFieldAccess();
+                    var field = access.getFieldRef().resolve();
+                    if (field.getDeclaringClass().getName().equals("java.lang.System")
+                            && (field.getName().equals("out") || field.getName().equals("err"))) {
+                        frame.locals.put(load.getLValue(), heap.stream(field.getName()));
+                    } else {
+                        var obj = base(frame, access);
+                        frame.locals.put(load.getLValue(), obj.read(field.getSignature(), field.getType()));
+                    }
+                } else if (stmt instanceof StoreField store) {
+                    var access = store.getFieldAccess();
+                    if (!(access instanceof InstanceFieldAccess) && tasks.size() > 1) {
+                        throw unsupported("write to shared static field " + access.getFieldRef());
+                    }
+                    var obj = base(frame, access);
+                    obj.write(tid, access.getFieldRef().resolve().getSignature(), frame.value(store.getRValue()));
+                } else if (stmt instanceof Invoke call) {
+                    var old = site;
+                    var result = invoke(frame, call);
+                    site = old;
+                    if (call.getResult() != null) {
+                        if (result == null) throw unsupported("missing result of " + call);
+                        frame.locals.put(call.getResult(), result);
+                    }
+                } else {
+                    frame.local(heap, tid);
+                }
+                frame.advance();
+            }
+        }
+
+        private Ref base(JavaFrame frame, FieldAccess access) {
+            var field = access.getFieldRef().resolve();
+            if (!field.isApplication()) throw unsupported("external field " + field);
+            if (access instanceof InstanceFieldAccess instance) return ref(frame.value(instance.getBase()));
+            initialize(field.getDeclaringClass());
+            return heap.classObject(field.getDeclaringClass().getType());
+        }
+
+        private Ref allocate(JavaFrame frame, New n) {
+            if (n.getRValue() instanceof NewArray a) {
+                return heap.array(a.getType(), integer(frame.value(a.getLength())), tid);
+            }
+            if (!(n.getRValue() instanceof NewInstance instance)) throw unsupported("multidimensional array");
+            var k = instance.getType().getJClass();
+            if (!k.isApplication() && !Set.of(THREAD, OBJECT, REENTRANT).contains(k.getName())) {
+                throw unsupported("allocation of " + k.getName());
+            }
+            initialize(k);
+            return heap.allocate(instance.getType(), tid);
+        }
+
+        private Object invoke(JavaFrame frame, Invoke invoke) {
+            var exp = invoke.getInvokeExp();
+            var args = exp.getArgs().stream().map(frame::value).toList();
+            if (exp instanceof InvokeDynamic dynamic) {
+                if (dynamic.getBootstrapMethodRef().getDeclaringClass().getName()
+                        .equals("java.lang.invoke.StringConcatFactory")) {
+                    for (var arg : args) format(arg);
+                    return heap.allocate(dynamic.getType(), tid);
+                }
+                return lambda(dynamic, args);
+            }
+            Ref receiver = exp instanceof InvokeInstanceExp instance ? ref(frame.value(instance.getBase())) : null;
+            var ref = invoke.getMethodRef();
+            if (receiver != null && receiver.lambda != null && ref.getSubsignature().toString().equals("void run()")) {
+                return call(receiver.lambda);
+            }
+            var method = invoke.isVirtual() || invoke.isInterface()
+                    ? dispatch(receiver, ref) : ref.resolveNullable();
+            if (method == null) throw unsupported("unresolved method " + ref);
+            if (MethodLowering.isMarker(method)) {
+                enterLoop();
+                return null;
+            }
+            if (method.isApplication()) return call(new Target(method, receiver, args));
+            String owner = method.getDeclaringClass().getName();
+            String signature = method.getSubsignature().toString();
+            if (owner.equals(OBJECT) && signature.equals("void <init>()")) return null;
+            if (owner.equals(THREAD)) {
+                switch (signature) {
+                    case "void <init>()" -> {}
+                    case "void <init>(java.lang.String)" -> ref(args.get(0));
+                    case "void <init>(java.lang.Runnable)", "void <init>(java.lang.Runnable,java.lang.String)" -> {
+                        if (args.size() == 2) ref(args.get(1));
+                        receiver.runnable = args.get(0) == Null.VALUE ? null : ref(args.get(0));
+                    }
+                    case "java.lang.Thread currentThread()" -> { return thread; }
+                    case "void start()" -> start(receiver);
+                    case "void join()", "void join(long)" -> {
+                        if (!args.isEmpty() && !args.get(0).equals(0L)) throw unsupported("timed join");
+                        Integer id = handles.get(receiver);
+                        if (id != null) emit(JOIN, id);
+                        else if (receiver.creator != tid) throw unsupported("join with unknown start order");
+                        // A non-started thread allocated by the caller isn't alive.
+                    }
+                    case "void run()" -> {
+                        if (receiver.runnable != null) {
+                            if (receiver.creator != tid || handles.containsKey(receiver)) {
+                                throw unsupported("direct run with uncertain Thread target lifetime");
+                            }
+                            var work = worker(receiver.runnable);
+                            if (work != null) call(work);
+                        }
+                    }
+                    case "void sleep(long)" -> {
+                        if (!(args.get(0) instanceof Long ms) || ms < 0) throw unsupported("invalid sleep");
+                    }
+                    case "void yield()" -> {}
+                    default -> throw unsupported("Thread API " + signature);
+                }
+                return null;
+            }
+            if (owner.equals(REENTRANT) && receiver != null && receiver.type.getName().equals(REENTRANT)) {
+                // A ReentrantLock and its intrinsic monitor are distinct resources.
+                switch (signature) {
+                    case "void <init>()" -> {}
+                    case "void lock()" -> lock(-receiver.id, true);
+                    case "void unlock()" -> lock(-receiver.id, false);
+                    default -> throw unsupported("ReentrantLock API " + signature);
+                }
+                return null;
+            }
+            if (method.getSignature().equals("<java.util.Objects: java.lang.Object requireNonNull(java.lang.Object)>")) {
+                return ref(args.get(0));
+            }
+            // Ordinary, unmodified System.out/err. No user-visible use of their
+            // monitor is allowed. Evaluate callbacks before discarding text.
+            if (owner.equals("java.io.PrintStream") && (method.getName().equals("println")
+                    || method.getName().equals("print"))) {
+                for (var arg : args) format(arg);
+                return null;
+            }
+            if (method.getSignature().equals("<java.lang.String: java.lang.String valueOf(java.lang.Object)>")) {
+                return format(args.get(0));
+            }
+            throw unsupported("library call " + method);
+        }
+
+        private Object format(Object value) {
+            if (value == Null.VALUE) return heap.literal(pascal.taie.ir.exp.StringLiteral.get("null"));
+            if (!(value instanceof Ref r) || r.type.getName().equals("java.lang.String")) return value;
+            if (!(r.type instanceof ClassType type)) throw unsupported("conversion to string of " + r.type);
+            for (var k = type.getJClass(); k != null; k = k.getSuperClass()) {
+                var method = k.getDeclaredMethod(Subsignature.get("java.lang.String toString()"));
+                if (method != null) {
+                    var old = site;
+                    var result = call(new Target(method, r, List.of()));
+                    site = old;
+                    return result;
+                }
+            }
+            throw unsupported("unresolved toString on " + type);
+        }
+
+        private Object call(Target target) {
+            var calls = new ArrayList<>(site.calls());
+            calls.add(site.index());
+            return execute(target, List.copyOf(calls));
+        }
+
+        private Ref lambda(InvokeDynamic dynamic, List<Object> captured) {
+            var bootstrap = dynamic.getBootstrapMethodRef();
+            if (!bootstrap.getDeclaringClass().getName().equals("java.lang.invoke.LambdaMetafactory")
+                    || !bootstrap.getName().equals("metafactory") || !dynamic.getMethodName().equals("run")
+                    || !dynamic.getType().getName().equals("java.lang.Runnable")
+                    || !(dynamic.getBootstrapArgs().get(1) instanceof MethodHandle handle)) {
+                throw unsupported("invokedynamic " + bootstrap);
+            }
+            var method = handle.getMethodRef().resolveNullable();
+            Ref receiver = null;
+            switch (handle.getKind()) {
+                case REF_invokeStatic -> {}
+                case REF_invokeVirtual, REF_invokeInterface, REF_invokeSpecial -> {
+                    if (captured.isEmpty()) throw unsupported("unbound method reference");
+                    receiver = ref(captured.get(0));
+                    captured = captured.subList(1, captured.size());
+                    if (handle.getKind() != MethodHandle.Kind.REF_invokeSpecial) {
+                        method = dispatch(receiver, handle.getMethodRef());
+                    }
+                }
+                default -> throw unsupported("method handle " + handle);
+            }
+            if (method == null || !method.isApplication()) throw unsupported("lambda target " + handle);
+            var result = heap.allocate(dynamic.getType(), tid);
+            result.lambda = new Target(method, receiver, captured);
+            return result;
+        }
+
+        private Target worker(Ref object) {
+            if (object.lambda != null) return object.lambda;
+            if (!(object.type instanceof ClassType type)) throw unsupported("non-class Runnable");
+            for (var k = type.getJClass(); k != null; k = k.getSuperClass()) {
+                if (k.getName().equals(THREAD)) {
+                    if (object.runnable != null && (object.creator != tid || handles.containsKey(object))) {
+                        throw unsupported("uncertain Thread target lifetime");
+                    }
+                    if (object.runnable != null && isThread(object.runnable)) {
+                        throw unsupported("Thread used as a Runnable with an independent lifetime");
+                    }
+                    return object.runnable == null ? null : worker(object.runnable);
+                }
+                var run = k.getDeclaredMethod(Subsignature.get("void run()"));
+                if (run != null) return new Target(run, object, List.of());
+            }
+            throw unsupported("unresolved Runnable.run on " + type);
+        }
+
+        private void start(Ref child) {
+            if (initializing) throw unsupported("start during class initialization");
+            if (child.creator != tid || handles.containsKey(child)) throw unsupported("repeated or cross-thread start");
+            if (depth >= bounds.maxThreadDepth()) truncate("MAX_THREAD_DEPTH");
+            if (tasks.size() >= bounds.maxThreads()) throw unsupported("MAX_THREADS");
+            var task = new Task(this, child, worker(child));
+            heap.publish(child);
+            handles.put(child, task.tid);
+            tasks.add(task);
+            emit(CREATE, task.tid);
+        }
+    }
+}

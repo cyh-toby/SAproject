@@ -7,7 +7,11 @@ import java.util.List;
  * unique local trace for a fixed input, prior to choosing a scheduling prefix.
  */
 public record EventGraph(List<Input> inputs, List<Event> events, int threadCount,
-                         List<ThreadInstance> threads) {
+                         List<ThreadInstance> threads, boolean javaThreads) {
+    public EventGraph(List<Input> inputs, List<Event> events, int threadCount, List<ThreadInstance> threads) {
+        this(inputs, events, threadCount, threads, false);
+    }
+
     public EventGraph(List<Input> inputs, List<Event> events, int threadCount) {
         this(inputs, events, threadCount, List.of());
     }

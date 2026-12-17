@@ -48,6 +48,33 @@ def analyze(lib, work, classes, signature):
     return status[1], reason[1] if reason else ""
 
 
+def analyze_lab(jar, work, source, owner, method, budget):
+    """Run the course launcher on the untouched source under its package name."""
+    root = work / "src"
+    file = root.joinpath(*owner.split(".")).with_suffix(".java")
+    file.parent.mkdir(parents=True)
+    file.write_bytes(source)
+    report = work / "report.txt"
+    options = f"deadlock=max-iterations:{budget}"
+    if not method.startswith("main("):
+        options += ";entry:" + method.removesuffix("()")
+    result = subprocess.run(["java", "-Djava.library.path=" + str(jar.parent / "smt-native"),
+                             "-jar", str(jar), "-cp", str(root), "-m", owner, "-a", options,
+                             "--output", str(report)], cwd=work, capture_output=True,
+                            text=True, errors="replace", timeout=120)
+    if result.returncode or not report.exists():
+        raise RuntimeError(result.stdout + result.stderr)
+    lines = report.read_text(encoding="utf-8").splitlines()
+    status, entry = lines[0].split("  ", 1)
+    if entry != f"<{owner}: void {method}>" or f"MAX_TOTAL_LOOP_ITERATIONS={budget} " not in lines[1]:
+        raise RuntimeError("Wrong entry or budget: " + str(lines[:2]))
+    reason = next((s[8:] for s in lines if s.startswith("Reason: ")), "-")
+    cycle = next((s.count("--> T") for s in lines if s.startswith("Cycle: ")), 0)
+    if status == "DEADLOCK" and (not cycle or not any("replay OK" in s for s in lines)):
+        raise RuntimeError("Missing cycle or replay for " + entry)
+    return status, cycle, reason
+
+
 def probe(args, work, out):
     lib = args.dist.resolve() / "lib"
     for key, path in SAMPLES:
@@ -59,6 +86,13 @@ def probe(args, work, out):
         if package:
             owner = package[1] + "." + owner
         method = "m4()" if key == "startInside" else "main(java.lang.String[])"
+        if args.lab_jar:
+            status, size, reason = analyze_lab(args.lab_jar.resolve(), work / key, raw,
+                                               owner, method, args.max_iterations)
+            print(key, status, size, reason, flush=True)
+            out.writerow([key, sha, path, hashlib.sha256(raw).hexdigest(), f"<{owner}: void {method}>",
+                          args.max_iterations, status, size, reason])
+            continue
         versions = [("original", source, method)]
         # A diagnostic control: change only the unused main parameter. Do not
         # apply it where args is used or when probing an actual no-arg helper.
@@ -88,11 +122,20 @@ if __name__ == "__main__":
     parser.add_argument("--jd", required=True, type=Path, help="Local abelunibo/Java-Deadlocks repo")
     parser.add_argument("--jpf", required=True, type=Path, help="Local javapathfinder/jpf-core repo")
     parser.add_argument("--dist", type=Path, default=ROOT / "analyzer/build/install/analyzer")
-    parser.add_argument("--out", type=Path, default=ROOT / "analyzer/build/benchmarks/upstream.tsv")
+    parser.add_argument("--lab-jar", type=Path, help="Use the Tai-e -a deadlock pass on original sources only")
+    parser.add_argument("--max-iterations", type=int, default=4, help="Loop bound for --lab-jar")
+    parser.add_argument("--out", type=Path)
     options = parser.parse_args()
+    if options.out is None:
+        name = "java-upstream.tsv" if options.lab_jar else "upstream.tsv"
+        options.out = ROOT / "analyzer/build/benchmarks" / name
     options.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=options.out.parent.resolve()) as tmp, \
             options.out.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-        writer.writerow(["id", "mode", "revision", "path", "original_sha256", "entry", "status", "reason"])
+        if options.lab_jar:
+            writer.writerow(["id", "revision", "path", "original_sha256", "entry",
+                             "max_iterations", "status", "cycle_size", "reason"])
+        else:
+            writer.writerow(["id", "mode", "revision", "path", "original_sha256", "entry", "status", "reason"])
         probe(options, Path(tmp), writer)

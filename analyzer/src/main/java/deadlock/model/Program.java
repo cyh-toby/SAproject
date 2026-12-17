@@ -4,7 +4,17 @@ import java.util.List;
 import java.util.Map;
 
 /** Normalized methods. Program counters are offsets in code, not source IR indices. */
-public record Program(String entry, Map<String, Method> methods) {
+public record Program(String entry, Map<String, Method> methods, JavaExpansion javaExpansion) {
+    public Program(String entry, Map<String, Method> methods) {
+        this(entry, methods, null);
+    }
+
+    /** Ordinary Java entries need the bounds before object and thread identities are assigned. */
+    @FunctionalInterface
+    public interface JavaExpansion {
+        EventGraph build(Bounds bounds, Map<Integer, Integer> fixed);
+    }
+
     public Program {
         methods = Map.copyOf(methods);
     }

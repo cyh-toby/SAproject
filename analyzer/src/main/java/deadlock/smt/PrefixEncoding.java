@@ -35,6 +35,7 @@ final class PrefixEncoding {
     private final List<ThreadTrace> threads = new ArrayList<>();
     private final List<Occurrence> locks = new ArrayList<>();
     private final List<Gap> gaps = new ArrayList<>();
+    private final int firstJoinTarget;
 
     private static final class ThreadTrace {
         final List<Occurrence> events = new ArrayList<>();
@@ -71,6 +72,9 @@ final class PrefixEncoding {
         this.prover = prover;
         this.shutdown = shutdown;
         this.ints = ints;
+        // Thread.currentThread() is a valid handle even in main. Sync handles
+        // are only issued by CREATE, so a raw zero must remain invalid there.
+        firstJoinTarget = graph.javaThreads() ? 0 : 1;
         b = formulas.getBooleanFormulaManager();
         z = formulas.getIntegerFormulaManager();
         horizon = z.makeNumber(0);
@@ -220,7 +224,7 @@ final class PrefixEncoding {
                 } else if (e.event.kind() == JOIN) {
                     var valid = new ArrayList<BooleanFormula>();
                     var complete = new ArrayList<BooleanFormula>();
-                    for (int child = 1; child < threads.size(); child++) {
+                    for (int child = firstJoinTarget; child < threads.size(); child++) {
                         var target = threads.get(child);
                         var same = ints.equal(e.event.arg(), Expr.constant(child));
                         if (b.isFalse(same)) continue;

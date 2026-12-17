@@ -1,5 +1,7 @@
 package deadlock.frontend.taie;
 
+import deadlock.model.Bounds;
+import deadlock.model.EventGraph;
 import deadlock.model.Program;
 import pascal.taie.Main;
 import pascal.taie.World;
@@ -33,6 +35,11 @@ public final class TaiEFrontend {
     /** The classes directory is a snapshot. Multiple entries share the same normalized methods. */
     public static synchronized Program load(Path classesDir, String signature) {
         open(classesDir, signature);
+        if (JavaExpansion.accepts(appMethods.get(signature))) {
+            Path classes = root;
+            return new Program(signature, Map.of(), (bounds, fixed) ->
+                    expandJava(classes, signature, bounds, fixed));
+        }
         if (methods == null) {
             var result = new HashMap<String, Program.Method>();
             for (var method : appMethods.values()) {
@@ -46,6 +53,36 @@ public final class TaiEFrontend {
         return new Program(signature, methods);
     }
 
+    private static synchronized EventGraph expandJava(Path classes, String signature,
+                                                      Bounds bounds, Map<Integer, Integer> fixed) {
+        open(classes, signature);
+        return new JavaExpansion(appMethods, bounds).build(appMethods.get(signature), fixed);
+    }
+
+    /** Use the world prepared by Tai-e's analysis manager. Never reset it inside a pass. */
+    public static synchronized Program currentProgram(String signature) {
+        World current = World.get();
+        var loaded = applicationMethods(current);
+        var entry = loaded.get(signature);
+        if (entry == null || !entry.isStatic() || entry.isNative() || entry.isAbstract()) {
+            throw new IllegalArgumentException("Expected a static application method " + signature);
+        }
+        return new Program(signature, Map.of(), (bounds, fixed) -> {
+            if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
+            return new JavaExpansion(loaded, bounds).build(entry, fixed);
+        });
+    }
+
+    private static Map<String, JMethod> applicationMethods(World current) {
+        var loaded = new HashMap<String, JMethod>();
+        for (var owner : current.getClassHierarchy().applicationClasses().toList()) {
+            for (var method : BytecodePreparation.prepare(owner).getDeclaredMethods()) {
+                loaded.put(method.getSignature(), method);
+            }
+        }
+        return Map.copyOf(loaded);
+    }
+
     private static void open(Path classesDir, String signature) {
         if (!Files.isDirectory(classesDir)) {
             throw new IllegalArgumentException("Missing classes directory: " + classesDir);
@@ -54,13 +91,7 @@ public final class TaiEFrontend {
         if (!path.equals(root) || world != World.get()) {
             Main.buildWorld("-acp", path.toString(), "--input-classes",
                     StringReps.getClassNameOf(signature));
-            var loaded = new HashMap<String, JMethod>();
-            for (var owner : World.get().getClassHierarchy().applicationClasses().toList()) {
-                for (var method : BytecodePreparation.prepare(owner).getDeclaredMethods()) {
-                    loaded.put(method.getSignature(), method);
-                }
-            }
-            appMethods = Map.copyOf(loaded);
+            appMethods = applicationMethods(World.get());
             root = path;
             world = World.get();
             methods = null;
