@@ -4,6 +4,7 @@ import deadlock.Analyzer.Result;
 import deadlock.model.Bounds;
 import deadlock.model.Candidate.Step;
 import deadlock.model.Event;
+import deadlock.model.EventGraph;
 import deadlock.model.Expr;
 
 import java.io.PrintStream;
@@ -26,9 +27,15 @@ public final class Report {
         if (!result.reason().isEmpty()) out.println("Reason: " + result.reason());
         var graph = result.graph();
         if (graph == null) return;
+        int lengthIndex = graph.inputs().indexOf(EventGraph.Input.ARG_COUNT);
         if (graph.javaThreads()) {
-            out.println("Java thread and monitor analysis" +
-                    (entry.endsWith(" main(java.lang.String[])>") ? " (empty String[] args)" : ""));
+            out.printf("Java symbolic paths checked=%d  inputs=%d%n", result.javaPaths(), graph.inputs().size());
+            if (entry.endsWith(" main(java.lang.String[])>")) {
+                out.println(lengthIndex >= 0 ? "Symbolic args.length and decimal int arguments"
+                        : "Decimal int argument count=" + graph.inputs().size());
+            }
+            if (result.javaPaths() > 1) out.println(result.witness() == null
+                    ? "Graph below describes one checked path." : "Graph below uses the witness input.");
         }
         var events = graph.events();
         out.printf(Locale.ROOT, "Potential threads=%d  events=%d  ITE=%d  analysis=%.1fms  SMT=%.1fms%n",
@@ -37,10 +44,21 @@ public final class Report {
         if (result.witness() != null) {
             var witness = result.witness();
             var input = new StringJoiner(", ", "Input: ", "  H=0  replay OK");
+            int count = lengthIndex < 0 ? witness.inputs().size() : witness.inputs().get(lengthIndex);
             for (int i = 0; i < witness.inputs().size(); i++) {
-                input.add(graph.inputs().get(i).name() + "=" + witness.inputs().get(i));
+                if (i >= count && i != lengthIndex) continue;
+                var parameter = graph.inputs().get(i);
+                input.add(parameter.name() + "=" + witness.inputs().get(i));
             }
             out.println(graph.javaThreads() && graph.inputs().isEmpty() ? "H=0  event replay OK" : input);
+            if (graph.javaThreads() && !graph.inputs().isEmpty()) {
+                var ordered = new StringJoiner(" ", "Input values: ", "");
+                int known = lengthIndex < 0 ? count : Math.min(count, lengthIndex);
+                for (int i = 0; i < known; i++) ordered.add(witness.inputs().get(i).toString());
+                if (known < count) ordered.add("[append " + (count - known) + " zeroes]");
+                if (count == 0) ordered.add("(no arguments)");
+                out.println(ordered);
+            }
             int sequence = -witness.prefix().size();
             var values = new IdentityHashMap<Expr, Integer>();
             for (Step step : witness.prefix()) {

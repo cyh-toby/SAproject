@@ -30,7 +30,6 @@ final class BytecodePreparation {
         source.reader().accept(node, ClassReader.SKIP_FRAMES);
         boolean changed = false;
         for (var method : node.methods) {
-            if ((method.access & Opcodes.ACC_STATIC) == 0) continue;
             changed |= snapshotBranchLoads(method);
             for (var insn : method.instructions) {
                 // A self-loop in the initial block can otherwise reuse the

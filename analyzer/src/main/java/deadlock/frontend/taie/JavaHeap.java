@@ -1,5 +1,6 @@
 package deadlock.frontend.taie;
 
+import deadlock.model.Expr;
 import pascal.taie.World;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.IntLiteral;
@@ -13,6 +14,7 @@ import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,13 +26,17 @@ import java.util.Map;
 final class JavaHeap {
     enum Null { VALUE }
     record Target(JMethod method, Ref receiver, List<Object> args) {}
+    private record Element(Expr index, Object value) {}
 
     static final class Ref {
         final int id;
         final Type type;
         private final Map<Object, Object> fields = new HashMap<>();
         private boolean published;
-        int length = -1;
+        Expr length;
+        Expr decimal;
+        boolean commandLine;
+        private final List<Element> elements = new ArrayList<>();
         Target lambda;
         Ref runnable;
         final int creator;
@@ -44,9 +50,13 @@ final class JavaHeap {
         Object read(Object key, Type type) {
             Object value = fields.get(key);
             if (value != null) return value;
+            return defaultValue(type);
+        }
+
+        private Object defaultValue(Type type) {
             if (type instanceof ReferenceType) return Null.VALUE;
             return switch (type.getName()) {
-                case "boolean", "byte", "short", "char", "int" -> 0;
+                case "boolean", "byte", "short", "char", "int" -> Expr.ZERO;
                 case "long" -> 0L;
                 default -> throw unsupported("field type " + type);
             };
@@ -57,8 +67,26 @@ final class JavaHeap {
             fields.put(key, value);
         }
 
-        void checkIndex(int index) {
-            if (index < 0 || index >= length) throw unsupported("array bounds at index " + index);
+        void checkIndex(Expr index, JavaDecisions path) {
+            path.require(Expr.and(Expr.of(Expr.Op.GE, index, Expr.ZERO), Expr.of(Expr.Op.LT, index, length)),
+                    "array index out of bounds");
+        }
+
+        // A sparse array is a sequence of writes. Split only on bounds and
+        // aliases, even if a valid index can take billions of distinct values.
+        Object load(Expr index, JavaDecisions path) {
+            checkIndex(index, path);
+            for (int i = elements.size() - 1; i >= 0; i--) {
+                var element = elements.get(i);
+                if (path.test(Expr.of(Expr.Op.EQ, index, element.index))) return element.value;
+            }
+            if (commandLine) throw unsupported("unknown command-line slot; set arg-count");
+            return defaultValue(((ArrayType) type).elementType());
+        }
+
+        void store(int tid, Expr index, Object value) {
+            if (published || creator != tid) throw unsupported("write to shared array #" + id);
+            elements.add(new Element(index, value));
         }
     }
 
@@ -76,8 +104,7 @@ final class JavaHeap {
         return new Ref(next++, type, tid);
     }
 
-    Ref array(ArrayType type, int length, int tid) {
-        if (length < 0) throw unsupported("negative array size");
+    Ref array(ArrayType type, Expr length, int tid) {
         var ref = allocate(type, tid);
         ref.length = length;
         return ref;
@@ -89,7 +116,7 @@ final class JavaHeap {
     }
 
     Object literal(Literal value) {
-        if (value instanceof IntLiteral i) return i.getValue();
+        if (value instanceof IntLiteral i) return Expr.constant(i.getValue());
         if (value instanceof LongLiteral l) return l.getValue();
         if (value instanceof NullLiteral) return Null.VALUE;
         if (value instanceof ClassLiteral c) return classObject(c.getTypeValue());
@@ -109,6 +136,7 @@ final class JavaHeap {
             if (!(pending.remove() instanceof Ref r) || r.published) continue;
             r.published = true;
             pending.addAll(r.fields.values());
+            for (var element : r.elements) pending.add(element.value);
             if (r.runnable != null) pending.add(r.runnable);
             if (r.lambda != null) {
                 pending.addAll(r.lambda.args());
@@ -122,8 +150,8 @@ final class JavaHeap {
         throw unsupported("null or invalid receiver");
     }
 
-    static int integer(Object value) {
-        if (value instanceof Integer i) return i;
+    static Expr integer(Object value) {
+        if (value instanceof Expr i) return i;
         throw unsupported("expected int");
     }
 

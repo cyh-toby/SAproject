@@ -9,10 +9,30 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
         this(entry, methods, null);
     }
 
-    /** Ordinary Java entries need the bounds before object and thread identities are assigned. */
+    /** The seed selects one feasible path. Its guard covers all inputs with the same decisions. */
+    public record JavaExpansion(List<EventGraph.Input> inputs, Expr domain, TraceBuilder builder) {
+        public JavaExpansion {
+            inputs = List.copyOf(inputs);
+        }
+
+        public Expr domainFor(Map<Integer, Integer> fixed) {
+            int count = inputs.indexOf(EventGraph.Input.ARG_COUNT);
+            if (count < 0 || fixed.isEmpty()) return domain;
+            int last = java.util.Collections.max(fixed.keySet());
+            if (last >= count) {
+                throw new IllegalArgumentException("Argument " + last
+                        + " was not inferred. Specify --arg-count to set the number of arguments");
+            }
+            // Fixing args[i] also requires the supplied argument to exist.
+            return Expr.and(domain, Expr.of(Expr.Op.GT, Expr.input(count), Expr.constant(last)));
+        }
+    }
+
+    public record JavaPath(EventGraph graph, Expr guard) {}
+
     @FunctionalInterface
-    public interface JavaExpansion {
-        EventGraph build(Bounds bounds, Map<Integer, Integer> fixed);
+    public interface TraceBuilder {
+        JavaPath build(Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed);
     }
 
     public Program {

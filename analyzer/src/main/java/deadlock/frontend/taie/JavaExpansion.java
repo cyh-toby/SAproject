@@ -4,6 +4,7 @@ import deadlock.model.Bounds;
 import deadlock.model.Event;
 import deadlock.model.EventGraph;
 import deadlock.model.Expr;
+import deadlock.model.Program;
 import deadlock.model.SourceSite;
 import pascal.taie.World;
 import pascal.taie.ir.exp.FieldAccess;
@@ -25,9 +26,7 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Modifier;
 import pascal.taie.language.classes.Subsignature;
 import pascal.taie.language.type.ArrayType;
-import pascal.taie.language.type.BooleanType;
 import pascal.taie.language.type.ClassType;
-import pascal.taie.language.type.IntType;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,18 +39,18 @@ import static deadlock.frontend.taie.JavaHeap.*;
 import static deadlock.model.Event.Kind.*;
 
 /**
- * Interpret normal Tai-e IR paths for a closed program with concrete arguments.
- * All interleavings of the resulting synchronization events are left to SMT.
+ * Expand one feasible set of Java paths. Local values are expressions over the
+ * same inputs for all threads; their joint path predicate is solved with the schedule.
  * A path stops BEFORE an operation whose effect depends on an unmodelled value.
  */
 final class JavaExpansion {
     private static final String THREAD = "java.lang.Thread";
     private static final String OBJECT = "java.lang.Object";
     private static final String REENTRANT = "java.util.concurrent.locks.ReentrantLock";
-    private static final String MAIN = "void main(java.lang.String[])";
 
     private final Map<String, JMethod> methods;
     private final Bounds bounds;
+    private final JavaDecisions path;
     private final JavaHeap heap = new JavaHeap();
     private final Map<String, JavaFrame.Code> code = new HashMap<>();
     private final Set<String> initialized = new HashSet<>();
@@ -59,16 +58,29 @@ final class JavaExpansion {
     private final List<Task> tasks = new ArrayList<>();
     private int instructions;
 
-    JavaExpansion(Map<String, JMethod> methods, Bounds bounds) {
+    JavaExpansion(Map<String, JMethod> methods, Bounds bounds, List<Integer> seed) {
         this.methods = methods;
         this.bounds = bounds;
+        this.path = new JavaDecisions(seed);
     }
 
     static boolean accepts(JMethod entry) {
         if (entry == null || !entry.isStatic() || entry.isNative() || entry.isAbstract()) return false;
-        if (MAIN.equals(entry.getSubsignature().toString())) return true;
-        // Keep existing symbolic Sync programs on the original front end.
-        return usesJava(entry, new HashSet<>());
+        return switch (JavaEntry.classify(entry)) {
+            case STANDARD_MAIN, LAB -> true;
+            // A virtual call can hide all thread APIs from static entry discovery.
+            case SCALAR_MAIN -> !usesSync(entry, new HashSet<>());
+            default -> usesJava(entry, new HashSet<>());
+        };
+    }
+
+    private static boolean usesSync(JMethod method, Set<String> visited) {
+        if (!method.isApplication() || method.isNative() || method.isAbstract()
+                || !visited.add(method.getSignature())) return false;
+        return method.getIR().invokes(false).filter(Invoke::isStatic)
+                .map(call -> call.getMethodRef().resolveNullable())
+                .anyMatch(target -> target != null && (MethodLowering.isSyncPrimitive(target)
+                        || usesSync(target, visited)));
     }
 
     private static boolean usesJava(JMethod method, Set<String> visited) {
@@ -90,32 +102,16 @@ final class JavaExpansion {
         return false;
     }
 
-    EventGraph build(JMethod method, Map<Integer, Integer> fixed) {
-        var inputs = new ArrayList<EventGraph.Input>();
-        var args = new ArrayList<Object>();
-        if (MAIN.equals(method.getSubsignature().toString())) {
-            if (!fixed.isEmpty()) throw unsupported("main(String[]) is analyzed with an empty argument array");
-            args.add(heap.array((ArrayType) method.getParamType(0), 0, 0));
-        } else {
-            if (fixed.size() != method.getParamCount()) throw unsupported("ordinary Java entry needs --input for each parameter");
-            for (int i = 0; i < method.getParamCount(); i++) {
-                var type = method.getParamType(i);
-                boolean bool = type instanceof BooleanType;
-                Integer value = fixed.get(i);
-                if (!(bool || type instanceof IntType) || value == null || bool && value != 0 && value != 1) {
-                    throw unsupported("expected a fixed int or boolean at parameter " + i);
-                }
-                inputs.add(new EventGraph.Input("arg" + i, bool));
-                args.add(value);
-            }
-        }
+    Program.JavaPath build(JMethod method, JavaParameters parameters, Map<Integer, Integer> fixed) {
+        var args = parameters.arguments(heap, method, fixed);
         var main = heap.allocate(World.get().getTypeSystem().getClassType(THREAD), 0);
         tasks.add(new Task(null, main, new Target(method, null, args)));
         for (int i = 0; i < tasks.size(); i++) tasks.get(i).expand();
         var descriptions = tasks.stream().map(t -> new EventGraph.ThreadInstance(t.tid, t.parent,
                 t.target == null ? "<java.lang.Thread: void run()>" : t.target.method().getSignature(),
                 List.of())).toList();
-        return new EventGraph(inputs, events, tasks.size(), descriptions, true);
+        var graph = new EventGraph(parameters.inputs(), events, tasks.size(), descriptions, true);
+        return new Program.JavaPath(graph, path.guard());
     }
 
     private static boolean isThread(Ref object) {
@@ -250,7 +246,7 @@ final class JavaExpansion {
             if (calls.size() > bounds.maxCallDepth()) truncate("MAX_CALL_DEPTH");
             if (method.isStatic()) initialize(method.getDeclaringClass());
             var body = code.computeIfAbsent(method.getSignature(), k -> JavaFrame.Code.of(method));
-            var frame = new JavaFrame(body, target, calls);
+            var frame = new JavaFrame(body, target, calls, path);
             var sync = Modifier.hasSynchronized(method.getModifiers());
             Ref implicit = null;
             if (sync) {
@@ -312,7 +308,9 @@ final class JavaExpansion {
 
         private Ref allocate(JavaFrame frame, New n) {
             if (n.getRValue() instanceof NewArray a) {
-                return heap.array(a.getType(), integer(frame.value(a.getLength())), tid);
+                var length = integer(frame.value(a.getLength()));
+                path.require(Expr.of(Expr.Op.GE, length, Expr.ZERO), "negative array size");
+                return heap.array(a.getType(), length, tid);
             }
             if (!(n.getRValue() instanceof NewInstance instance)) throw unsupported("multidimensional array");
             var k = instance.getType().getJClass();
@@ -349,6 +347,11 @@ final class JavaExpansion {
             if (method.isApplication()) return call(new Target(method, receiver, args));
             String owner = method.getDeclaringClass().getName();
             String signature = method.getSubsignature().toString();
+            if (owner.equals("java.lang.Integer") && signature.equals("int parseInt(java.lang.String)")) {
+                var string = ref(args.get(0));
+                if (string.decimal != null) return string.decimal;
+                throw unsupported("parseInt needs a decimal command-line argument");
+            }
             if (owner.equals(OBJECT) && signature.equals("void <init>()")) return null;
             if (owner.equals(THREAD)) {
                 switch (signature) {

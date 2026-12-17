@@ -16,7 +16,7 @@
 
 ## 实验边界
 
-- 14 个标准 `main(String[])` 使用空数组启动。startInside 沿用 [ThreadCrazyness.Test.m4](https://github.com/abelunibo/Java-Deadlocks/blob/a6a24359e7a337c870400dfa3a7bf000e399f062/ThreadCrazyness/src/deadlockExamples/Test.java) 静态入口。该类的 main 调用另一个涉及 wait/notify 的方法，不包含在这 15 次运行内。
+- 为保持与历史记录相同的测试条件，脚本对 14 个标准 `main(String[])` 显式指定 `arg-count:0`，其中 DiningPhil 使用默认六席。直接使用分析器时可以让参数保持符号化。startInside 沿用 [ThreadCrazyness.Test.m4](https://github.com/abelunibo/Java-Deadlocks/blob/a6a24359e7a337c870400dfa3a7bf000e399f062/ThreadCrazyness/src/deadlockExamples/Test.java) 静态入口。该类的 main 调用另一个涉及 wait/notify 的方法，不包含在这 15 次运行内。
 - 调用深度 4、线程深度 3、最多 16 个线程，统一设置全局循环预算 12，求解器会话限时 30 秒。DiningPhil 先用 6 次入体创建餐叉，再用 6 次启动线程。默认预算 4 无法看见全部工人。
 - 采用 [README 中的 Java 语义](../README.md#支持范围)，包括正常控制台输出、无异步中断和可确定对象身份。报告的环经过独立的并发事件重放，重放以静态前端展开的局部轨迹为依据。
 - [模型测试](RESULTS.md)使用独立穷举器检查人工脚本。两类实验的数据分别记录。
@@ -32,4 +32,21 @@ git clone --no-checkout https://github.com/javapathfinder/jpf-core.git build/jpf
 python benchmarks/probe.py --jd build/java-deadlocks --jpf build/jpf-core --lab-jar analyzer/build/tai-e-deadlock.jar --max-iterations 12
 ```
 
-[脚本](probe.py) 调用 `java -jar ... -cp <源码根目录> -m <主类> -a deadlock=max-iterations:12 --output <报告>`，对特殊入口追加 `entry:m4`，并校验实际入口、预算和阳性重放。生成文件位于 `analyzer/build/benchmarks/java-upstream.tsv`。只想试用检测器时，无需克隆任何上游仓库，直接使用[项目自带的四个输入](../analyzer/src/test/pku/)即可。
+[脚本](probe.py) 使用 `-a "deadlock=max-iterations:12;arg-count:0"`，对特殊入口改用 `-a "deadlock=max-iterations:12;entry:m4"`，并校验实际入口、预算和阳性重放。生成文件位于 `analyzer/build/benchmarks/java-upstream.tsv`。只想试用检测器时，直接使用[项目自带的输入](../analyzer/src/test/pku/)即可。
+
+## 从原版 DiningPhil 求出触发输入
+
+另做一项独立实验。对同一版本的 `DiningPhil.java` 只指定有一个命令行参数，让程序通过 `Integer.parseInt(args[0])` 读取哲学家人数。采用默认全局循环预算 4，SMT 求得 **`args[0]=2`**。两次入体分配餐叉，另两次创建线程。两个线程可以各自持有左叉并等待对方的叉，报告给出两线程等待环且重放通过。固定输入为 1 时只有一个线程，两次进入同一个监视器可重入，结果为界内无环。固定为 2 时再次得到两线程环。
+
+使用前面克隆的仓库，从指定提交中单独取出源文件即可复现。
+
+```powershell
+git -C build/jpf-core archive --format=zip --output=../dining.zip c517709377c52fc91f04544fa8e3c2eaed9b3341 src/examples/DiningPhil.java
+Expand-Archive build/dining.zip build/dining -Force
+.\gradlew.bat installDist
+$cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
+$file = 'build/dining/src/examples/DiningPhil.java'
+& $cli analyze $file --arg-count 1
+& $cli analyze $file --arg-count 1 --input 0=1
+& $cli analyze $file --arg-count 1 --input 0=2
+```

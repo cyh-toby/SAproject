@@ -195,6 +195,13 @@ final class MethodLowering {
         return method != null && LOOP_MARKER.equals(method.getSignature()) && classify(method) == Op.ITER;
     }
 
+    static boolean isSyncPrimitive(JMethod method) {
+        return switch (classify(method)) {
+            case CREATE, JOIN, REQUIRE, RELEASE -> true;
+            default -> false;
+        };
+    }
+
     private static Op classify(JMethod method) {
         if (method == null || !method.isStatic() || !method.isApplication()) return Op.UNSUPPORTED;
         if (!method.isNative()) return Op.CALL;

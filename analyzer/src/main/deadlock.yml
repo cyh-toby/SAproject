@@ -3,6 +3,7 @@
   id: deadlock
   options:
     entry: null
+    arg-count: -1
     max-call-depth: 4
     max-iterations: 4
     max-thread-depth: 3

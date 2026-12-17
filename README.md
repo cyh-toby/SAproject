@@ -1,12 +1,40 @@
 # SAproject · Java 有界死锁分析
 
-这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。直接输入普通 Java 源码或类文件，从 `main(String[])` 搜索能使至少一组线程循环等待的调度。目标程序不需要引入项目的类或标记函数，分析时不会执行目标程序的 `main`。
+这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。给定普通 Java 源码或类文件，SMT 搜索**一组入口参数和一段线程调度**，使至少一组线程形成循环等待。目标程序不需要引入项目的类或标记函数，分析时不会启动目标程序。
 
 ## 用 Tai-e 分析普通 Java 程序
 
 使用 x64 或 ARM64 的 JDK 17，在仓库根目录运行以下 PowerShell 命令。首次构建需联网下载 Gradle、插件和 Maven 依赖。Linux 和 macOS 将 `.\gradlew.bat` 换成 `./gradlew`。
 
-快速体验可直接运行 `.\gradlew.bat demo`。它分析普通的 [JoinWhileHolding.java](analyzer/src/test/pku/JoinWhileHolding.java)，报告写到 `analyzer/build/demo.txt`。需要自己指定输入时，按课程格式运行下面两个命令。
+运行 `.\gradlew.bat demo` 分析 [SymbolicOrder.java](analyzer/src/test/pku/SymbolicOrder.java)，报告写到 `analyzer/build/demo.txt`。也可以按课程格式指定类。
+
+```powershell
+.\gradlew.bat run --args="-cp analyzer/src/test/pku --input-classes SymbolicOrder -a deadlock --output build/result.txt"
+```
+
+该类的入口是 `public static void main(int x, int y)`。第一个线程在 `x + y == 42` 时按 A、B 的顺序进入两层 `synchronized`，第二个线程在 `x == 73` 时按 B、A 的顺序加锁。两个线程共享同一组参数。下面是报告节选。
+
+```text
+DEADLOCK  <SymbolicOrder: void main(int,int)>
+Input: x=73, y=-31  H=0  replay OK
+Input values: 73 -31
+```
+
+报告还会列出两条线程分别在哪里持锁、下一次申请什么锁以及等待环。这组输入允许死锁发生，实际运行仍取决于线程调度。
+
+### 入口与符号参数
+
+| 源码入口 | Tai-e 选项 | 输入域 |
+|---|---|---|
+| [SymbolicOrder](analyzer/src/test/pku/SymbolicOrder.java) 的 `static void main(int x, int y)` | `--input-classes SymbolicOrder -a deadlock` | 每个 `int` 独立取 Java 32 位有符号整数，可混用 `boolean`，用 0 或 1 表示 |
+| [LabJoin](analyzer/src/test/pku/LabJoin.java) 的 `static void LabJoin(int x, int y, int z)` | `--input-classes LabJoin -a deadlock` | 按 B1 的类同名静态方法约定，整数取闭区间 `[-10000,10000]` |
+| [NumericArgs](analyzer/src/test/pku/NumericArgs.java) 的 `main(String[] args)` | `-m NumericArgs -a deadlock=arg-count:2` | 两个十进制整数串，通过 `Integer.parseInt(args[i])` 读入，求得 `17 18` |
+
+标量入口是给分析器调用的静态方法，可返回 `void` 或 `int`。要用 JDK 17 的 `java` 命令启动目标程序，请使用标准 `public static void main(String[] args)`。`--input-classes` 指定一个类时优先选择 B1 同名方法，`-m` 优先选择标准主方法。可用 `-a deadlock=entry:scenario` 指定其他静态方法，重载有歧义时按提示指定完整签名。
+
+对标准主方法，默认从 `args[0]` 等直接常量下标推断所需参数个数。读取 `args.length` 或传递整个数组时也对长度求解。仅长度参与条件时，未读取的参数可补 0。若动态访问了无法推断的槽位，相关路径会报告 `UNKNOWN`，可用 `arg-count:N` 明确个数（0 到 256）。这里仅建模合法十进制整数输入，不覆盖任意字符串、无效格式或解析异常。
+
+### 普通 Java 示例
 
 ```powershell
 .\gradlew.bat run --args="-cp analyzer/src/test/pku -m LockOrder -a deadlock --output build/lock-order.txt"
@@ -22,15 +50,15 @@
 java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-deadlock.jar -cp analyzer/src/test/pku -m JoinWhileHolding -a deadlock --output build/join.txt
 ```
 
-默认报告写入 `result.txt`。以 `-a "deadlock=max-iterations:12;max-threads:24"` 覆盖界限。支持下表中的五个数字选项，去掉前导 `--` 后使用。若想分析同类中的无参 `static void scenario()`，可传 `-a deadlock=entry:scenario`，分析从新进程的初始状态开始。
+默认报告写入 `result.txt`。以 `-a "deadlock=max-iterations:12;max-threads:24"` 覆盖界限。分析从新进程的初始状态开始。
 
 ### 支持范围
 
-- 默认令 `main` 的 `String[]` 长度为 0，普通语句沿确定的值和对象身份展开，SMT 搜索各线程调度。这里不对所有命令行输入做量化。
-- 支持对象、实例方法、构造器、确定长度的一维数组、线程私有数据、发布后只读的字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。
+- 所有线程共享一组符号参数，支持 32 位整数运算、溢出、移位、条件分支、`switch` 和有界循环。SMT 按路径条件划分输入域，并在各区域内求解参数和调度。若检查 1024 条路径后仍有未覆盖输入或求解超时，未找到死锁时报告 `UNKNOWN`。
+- 支持对象、实例方法、构造器、一维数组的符号长度和下标、线程私有数据、发布后只读的字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。
 - `synchronized` 代码块、实例同步方法、静态同步方法及默认构造的 `ReentrantLock.lock/unlock` 均按可重入语义建模。一个对象的内置监视器和它作为显式锁时的状态各自独立。
 - 假设无异步中断、无外部取消、常规控制台输出正常结束，有限 `sleep` 不引入等待边。只分析受支持的正常路径。可能抛出的未建模操作、并发修改共享字段、并发类初始化、等待通知、定时等待、显式使用线程对象监视器、线程池和未知库调用等会截断对应路径。超出普通指令展开资源限额也报告覆盖缺口。
-- 见证按前端生成的局部事件顺序独立重放，重新检查锁所有权、线程生命周期、预算和环。重放不重新执行 Java 字节码。更多细节见[架构设计](架构.md)和[原版 Java 基准](benchmarks/JAVA.md)。
+- 找到候选后，将求出的参数代回 Tai-e IR，重新展开各线程，再独立重放事件，检查锁所有权、线程生命周期、预算和环。更多细节见[架构设计](架构.md)和[原版 Java 基准](benchmarks/JAVA.md)。
 
 ### 单文件和编译目录
 
@@ -39,12 +67,16 @@ java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-d
 ```powershell
 .\gradlew.bat installDist
 $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
+& $cli analyze analyzer/src/test/pku/SymbolicOrder.java --input 0=73
+& $cli analyze analyzer/src/test/pku/SymbolicOrder.java --input '0=73,1=-30'
 & $cli analyze analyzer/src/test/pku/ReentrantPair.java
 javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 & $cli analyze build/classes LockOrder
 ```
 
-## 另一个入口用于符号输入实验
+独立命令的 `--input` 按从 0 开始的下标固定部分或全部参数。上面第一条分析只给出 `x`，求解器补出 `y=-31`。第二条将 `y` 固定为 `-30`，结果为 `NO_DEADLOCK_WITHIN_BOUNDS`。
+
+## 早期 Sync 模型
 
 保留了早期 `Sync` 模型和符号输入测试，便于构造与 Java 监视器语义不同的不可重入锁实验。运行 `.\gradlew.bat check demoSync` 即可查看。
 
@@ -87,11 +119,12 @@ $classes = 'analyzer\build\classes\java\subjects'
 | 选项 | 默认值 | 含义 |
 |---|---|---|
 | `--input` | 所有入口参数均为符号值 | 按下标固定部分输入，例如 `--input 0=1,1=-2`。下标从 0 开始，布尔值用 0 或 1 |
+| `--arg-count` | -1 | 自动推断标准主方法的参数个数，显式指定时取 0 到 256 |
 | `--max-call-depth` | 4 | 每个线程的根帧为 0，普通调用返回后恢复深度 |
 | `--max-iterations` | 4 | 所有线程和调用在已完成前缀中进入循环体的总次数 |
 | `--max-thread-depth` | 3 | 主线程深度为 0 |
 | `--max-threads` | 16 | 含主线程在内的潜在线程实例数，可调至 32 |
-| `--timeout-ms` | 30000 | 每次求解器会话的毫秒限时，0 关闭。加载类、展开及启动原生库的时间另计 |
+| `--timeout-ms` | 30000 | 每次求解器会话的毫秒限时，0 关闭。普通 Java 的一次会话覆盖各路径的展开及求解 |
 
 ### 结果解释
 
@@ -134,6 +167,7 @@ $classes = 'analyzer\build\classes\java\subjects'
 | 位置 | 职责 |
 |---|---|
 | [DeadlockAnalysis](analyzer/src/main/java/pku/DeadlockAnalysis.java) 与 [deadlock.yml](analyzer/src/main/deadlock.yml) | 注册课程式分析，从当前 World 读取主方法，返回结果并输出报告 |
+| [JavaParameters](analyzer/src/main/java/deadlock/frontend/taie/JavaParameters.java) 和 [JavaDecisions](analyzer/src/main/java/deadlock/frontend/taie/JavaDecisions.java) | 建立入口符号变量和取值域，收集所有线程共享的路径约束 |
 | [JavaExpansion](analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 和 [JavaReplay](analyzer/src/main/java/deadlock/replay/JavaReplay.java) | 普通 Java 对象、线程、监视器和事件重放 |
 | [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行与分析流程，判定三种结果 |
 | [frontend.taie](analyzer/src/main/java/deadlock/frontend/taie/) | 构建 World、提取正常 CFG、识别原语与循环体入口，转换为独立指令 |

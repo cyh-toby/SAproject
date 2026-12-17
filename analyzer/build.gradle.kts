@@ -153,10 +153,10 @@ tasks.register<JavaExec>("loopBenchmark") {
 
 tasks.register<JavaExec>("demo") {
     group = "application"
-    description = "Analyze an unmodified Java program with the Tai-e deadlock pass."
+    description = "Solve for the two inputs and schedule that trigger a Java deadlock."
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("pascal.taie.Main")
-    args("-cp", file("src/test/pku").absolutePath, "-m", "JoinWhileHolding",
+    args("-cp", file("src/test/pku").absolutePath, "--input-classes", "SymbolicOrder",
         "-a", "deadlock", "--output", layout.buildDirectory.file("demo.txt").get().asFile.absolutePath)
 }
 

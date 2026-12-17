@@ -12,6 +12,7 @@ import pascal.taie.World;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 import static deadlock.Analyzer.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -61,5 +62,33 @@ class DeadlockAnalysisTest {
         assertNull(result.witness());
         var report = Files.readString(output.resolve("result.txt"));
         assertTrue(report.lines().anyMatch(line -> line.endsWith("MAX_THREADS=1")), report);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"--input-classes,SymbolicOrder,73 -31", "-m,SymbolicOrder,73 -31",
+            "--input-classes,LabJoin,7 -2 5", "-m,NumericArgs,17 18"})
+    void solvesForEntryArguments(String option, String name, String expected) throws IOException {
+        Path file = output.resolve("inputs.txt");
+        String analysis = name.equals("NumericArgs") ? "deadlock=arg-count:2" : "deadlock";
+        Main.main("-cp", System.getProperty("pku.dir"), option, name,
+                "-a", analysis, "--output", file.toString());
+        var result = assertInstanceOf(Analyzer.Result.class, World.get().getResult("deadlock"));
+        assertEquals(DEADLOCK, result.status(), result.reason());
+        assertEquals(Arrays.stream(expected.split(" ")).map(Integer::valueOf).toList(),
+                result.witness().inputs());
+        assertEquals(2, result.witness().cycle().size());
+        var report = Files.readString(file);
+        assertTrue(report.lines().anyMatch(line -> line.equals("Input values: " + expected)), report);
+        assertTrue(report.contains("replay OK"), report);
+    }
+
+    @Test
+    void aSymbolicArrayLengthIsNotPrintedAsAnExtraArgument() throws IOException {
+        Path file = output.resolve("args.txt");
+        Main.main("-cp", System.getProperty("pku.dir"), "-m", "NumericArgs",
+                "-a", "deadlock", "--output", file.toString());
+        var report = Files.readString(file);
+        assertTrue(report.contains("args.length=2"), report);
+        assertTrue(report.lines().anyMatch(line -> line.equals("Input values: 17 18")), report);
     }
 }

@@ -53,7 +53,9 @@ public final class Main {
     void analyze(@Parameters(index = "0", paramLabel = "SOURCE_OR_CLASSES",
                          description = "Single Java source or root directory of compiled classes.") Path classes,
                  @Parameters(index = "1", arity = "0..1", paramLabel = "ENTRY",
-                         description = "Main class or full static signature. Optional for a single source.") String signature,
+                         description = "Entry class or full static signature. Optional for a single source.") String signature,
+                 @Option(names = "--arg-count", defaultValue = "-1", paramLabel = "N",
+                         description = "Number of symbolic main(String[]) arguments. -1 for automatic discovery.") int argCount,
                  @Option(names = "--max-call-depth", defaultValue = "4", paramLabel = "N",
                          description = "Nested ordinary calls per thread.") int callDepth,
                  @Option(names = "--max-iterations", defaultValue = "4", paramLabel = "N",
@@ -69,16 +71,17 @@ public final class Main {
             throws java.io.IOException {
         var bounds = new Bounds(callDepth, iterations, threadDepth, threads);
         if (timeout < 0) throw new IllegalArgumentException("Timeout must be nonnegative");
+        if (argCount < -1) throw new IllegalArgumentException("--arg-count must be -1 or nonnegative");
         if (fixed == null) fixed = Map.of();
         try (var source = classes.toString().endsWith(".java") ? JavaSource.compile(classes) : null) {
             if (signature == null) {
                 if (source == null) throw new IllegalArgumentException("Specify a main class or method signature");
                 signature = source.mainClass();
             }
-            if (!signature.startsWith("<")) signature = "<" + signature + ": void main(java.lang.String[])>";
             Analyzer.Result result;
             try {
-                var program = TaiEFrontend.load(source == null ? classes : source.classes(), signature);
+                var program = TaiEFrontend.load(source == null ? classes : source.classes(), signature, argCount);
+                signature = program.entry();
                 result = Analyzer.analyze(program, bounds, fixed, timeout);
             } catch (RuntimeException | LinkageError e) {
                 result = new Analyzer.Result(Analyzer.Status.UNKNOWN, "Front end failed: " + e,

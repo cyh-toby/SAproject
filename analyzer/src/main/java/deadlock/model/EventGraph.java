@@ -22,7 +22,10 @@ public record EventGraph(List<Input> inputs, List<Event> events, int threadCount
         threads = List.copyOf(threads);
     }
 
-    public record Input(String name, boolean bool) {}
+    public record Input(String name, boolean bool) {
+        // A synthetic solver variable, never a positional argument.
+        public static final Input ARG_COUNT = new Input("args.length", false);
+    }
 
     public record ThreadInstance(int tid, int parent, String entry, List<Expr> args) {
         public ThreadInstance { args = List.copyOf(args); }

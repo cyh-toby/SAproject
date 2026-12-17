@@ -4,6 +4,7 @@ import deadlock.model.Bounds;
 import deadlock.model.Candidate;
 import deadlock.model.EventGraph;
 import deadlock.model.Expr;
+import deadlock.model.Program;
 import org.sosy_lab.common.ShutdownManager;
 import org.sosy_lab.common.ShutdownNotifier;
 import org.sosy_lab.common.configuration.Configuration;
@@ -22,8 +23,64 @@ import java.util.concurrent.TimeUnit;
 public final class SmtEncoder {
     private SmtEncoder() {}
 
+    private static final int MAX_JAVA_PATHS = 1024;
+
     /** A candidate needs replay. Two nulls mean that both the cycle and coverage queries were UNSAT. */
     public record Result(Candidate candidate, String unknownReason) {}
+
+    /** Graph for the witness, a reachable gap, or one representative negative path. */
+    public record JavaResult(Result result, EventGraph graph, int paths, long expansionNanos) {}
+
+    /**
+     * Use one incremental context for input discovery and scheduling. A seed
+     * selects branches but is never asserted as the only possible input.
+     * Only partitions checked in full are excluded from subsequent queries.
+     */
+    public static JavaResult solveJava(Program.JavaExpansion program, Bounds bounds,
+                                       long timeoutMillis, Map<Integer, Integer> fixed) throws Exception {
+        return withSolver(timeoutMillis, (formulas, prover, shutdown) -> {
+            var ints = new JavaInts(formulas, prover, shutdown, program.inputs(), fixed);
+            var bool = formulas.getBooleanFormulaManager();
+            prover.addConstraint(ints.guard(program.domainFor(fixed)));
+            int paths = 0;
+            long expansion = 0;
+            String gap = null;
+            EventGraph representative = null;
+            while (!prover.isUnsat()) {
+                shutdown.shutdownIfNecessary();
+                if (paths >= MAX_JAVA_PATHS) {
+                    gap = "Symbolic Java path limit " + MAX_JAVA_PATHS + " reached with inputs remaining";
+                    break;
+                }
+                List<Integer> seed;
+                try (var model = prover.getModel()) {
+                    seed = ints.decode(model);
+                }
+                long start = System.nanoTime();
+                var path = program.builder().build(bounds, fixed, seed);
+                expansion += System.nanoTime() - start;
+                paths++;
+                var condition = ints.guard(path.guard());
+                prover.push(condition);
+                var encoding = new PrefixEncoding(formulas, prover, shutdown, ints, path.graph());
+                var result = encoding.solve(bounds);
+                if (result.candidate() != null) {
+                    return new JavaResult(result, path.graph(), paths, expansion);
+                }
+                prover.pop();
+                // A gap on one input cannot hide a real cycle on a different input.
+                if (gap == null) {
+                    gap = result.unknownReason();
+                    representative = path.graph();
+                }
+                if (path.guard() == Expr.ONE) break;
+                prover.addConstraint(bool.not(condition));
+                ints.clearExpressionCache();
+            }
+            if (paths == 0) gap = "No valid entry inputs satisfy the requested domain and fixed arguments";
+            return new JavaResult(new Result(null, gap), representative, paths, expansion);
+        });
+    }
 
     public static Result solve(EventGraph graph, Bounds bounds, long timeoutMillis) throws Exception {
         return solve(graph, bounds, timeoutMillis, Map.of());

@@ -1,6 +1,7 @@
 package pku;
 
 import deadlock.Analyzer;
+import deadlock.frontend.taie.JavaEntry;
 import deadlock.frontend.taie.TaiEFrontend;
 import deadlock.model.Bounds;
 import deadlock.report.Report;
@@ -17,7 +18,7 @@ import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 
-/** Course-style whole-program analysis, run by Tai-e with -m Main -a deadlock. */
+/** Course-style whole-program analysis, run with -m Main or --input-classes Foo. */
 public final class DeadlockAnalysis extends ProgramAnalysis<Analyzer.Result> {
     public static final String ID = "deadlock";
 
@@ -32,19 +33,16 @@ public final class DeadlockAnalysis extends ProgramAnalysis<Analyzer.Result> {
         var bounds = new Bounds(options.getInt("max-call-depth"), options.getInt("max-iterations"),
                 options.getInt("max-thread-depth"), options.getInt("max-threads"));
         int timeout = options.getInt("timeout-ms");
-        String entry = options.getString("entry");
-        if (entry == null) {
-            var main = world.getMainMethod();
-            if (main == null) throw new IllegalArgumentException("Use -m with a class declaring main(String[])");
-            entry = main.getSignature();
-        } else if (!entry.startsWith("<")) {
-            var owner = world.getOptions().getMainClass();
-            if (owner == null) throw new IllegalArgumentException("Use -m to select the entry class");
-            entry = "<" + owner + ": void " + entry + "()>";
-        }
+        int argCount = options.getInt("arg-count");
+        if (argCount < -1) throw new IllegalArgumentException("arg-count must be -1 or nonnegative");
+        String owner = world.getOptions().getMainClass();
+        boolean preferLab = owner == null;
+        var inputs = world.getOptions().getInputClasses();
+        if (owner == null && inputs.size() == 1) owner = inputs.get(0);
+        String entry = JavaEntry.resolve(world, owner, options.getString("entry"), preferLab);
         Analyzer.Result result;
         try {
-            result = Analyzer.analyze(TaiEFrontend.currentProgram(entry), bounds, Map.of(), timeout);
+            result = Analyzer.analyze(TaiEFrontend.currentProgram(entry, argCount), bounds, Map.of(), timeout);
         } catch (RuntimeException | LinkageError e) {
             result = new Analyzer.Result(Analyzer.Status.UNKNOWN, "Front end failed: " + e,
                     null, null, List.of(), 0, 0);

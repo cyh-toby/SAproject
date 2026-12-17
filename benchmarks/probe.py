@@ -56,7 +56,10 @@ def analyze_lab(jar, work, source, owner, method, budget):
     file.write_bytes(source)
     report = work / "report.txt"
     options = f"deadlock=max-iterations:{budget}"
-    if not method.startswith("main("):
+    if method.startswith("main("):
+        # Preserve the published empty-command-line scenario, including JPF's default fork count.
+        options += ";arg-count:0"
+    else:
         options += ";entry:" + method.removesuffix("()")
     result = subprocess.run(["java", "-Djava.library.path=" + str(jar.parent / "smt-native"),
                              "-jar", str(jar), "-cp", str(root), "-m", owner, "-a", options,

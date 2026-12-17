@@ -1,7 +1,6 @@
 package deadlock.frontend.taie;
 
 import deadlock.model.Bounds;
-import deadlock.model.EventGraph;
 import deadlock.model.Program;
 import pascal.taie.Main;
 import pascal.taie.World;
@@ -34,11 +33,19 @@ public final class TaiEFrontend {
 
     /** The classes directory is a snapshot. Multiple entries share the same normalized methods. */
     public static synchronized Program load(Path classesDir, String signature) {
-        open(classesDir, signature);
-        if (JavaExpansion.accepts(appMethods.get(signature))) {
+        return load(classesDir, signature, -1);
+    }
+
+    public static synchronized Program load(Path classesDir, String entryOrClass, int argCount) {
+        open(classesDir, entryOrClass);
+        var signature = entryOrClass.startsWith("<") ? entryOrClass :
+                JavaEntry.resolve(World.get(), entryOrClass, null);
+        var entry = appMethods.get(signature);
+        if (JavaExpansion.accepts(entry)) {
             Path classes = root;
-            return new Program(signature, Map.of(), (bounds, fixed) ->
-                    expandJava(classes, signature, bounds, fixed));
+            var parameters = JavaParameters.of(entry, argCount);
+            return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed) ->
+                    expandJava(classes, signature, parameters, bounds, fixed, seed)));
         }
         if (methods == null) {
             var result = new HashMap<String, Program.Method>();
@@ -53,24 +60,29 @@ public final class TaiEFrontend {
         return new Program(signature, methods);
     }
 
-    private static synchronized EventGraph expandJava(Path classes, String signature,
-                                                      Bounds bounds, Map<Integer, Integer> fixed) {
+    private static synchronized Program.JavaPath expandJava(Path classes, String signature,
+            JavaParameters parameters, Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed) {
         open(classes, signature);
-        return new JavaExpansion(appMethods, bounds).build(appMethods.get(signature), fixed);
+        return new JavaExpansion(appMethods, bounds, seed).build(appMethods.get(signature), parameters, fixed);
     }
 
     /** Use the world prepared by Tai-e's analysis manager. Never reset it inside a pass. */
     public static synchronized Program currentProgram(String signature) {
+        return currentProgram(signature, -1);
+    }
+
+    public static synchronized Program currentProgram(String signature, int argCount) {
         World current = World.get();
         var loaded = applicationMethods(current);
         var entry = loaded.get(signature);
         if (entry == null || !entry.isStatic() || entry.isNative() || entry.isAbstract()) {
             throw new IllegalArgumentException("Expected a static application method " + signature);
         }
-        return new Program(signature, Map.of(), (bounds, fixed) -> {
+        var parameters = JavaParameters.of(entry, argCount);
+        return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed) -> {
             if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
-            return new JavaExpansion(loaded, bounds).build(entry, fixed);
-        });
+            return new JavaExpansion(loaded, bounds, seed).build(entry, parameters, fixed);
+        }));
     }
 
     private static Map<String, JMethod> applicationMethods(World current) {
@@ -90,7 +102,7 @@ public final class TaiEFrontend {
         var path = classesDir.toAbsolutePath().normalize();
         if (!path.equals(root) || world != World.get()) {
             Main.buildWorld("-acp", path.toString(), "--input-classes",
-                    StringReps.getClassNameOf(signature));
+                    signature.startsWith("<") ? StringReps.getClassNameOf(signature) : signature);
             appMethods = applicationMethods(World.get());
             root = path;
             world = World.get();

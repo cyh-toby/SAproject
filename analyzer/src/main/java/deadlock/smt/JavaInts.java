@@ -55,6 +55,11 @@ final class JavaInts {
         }
     }
 
+    // The prover retains the blocking formula. No later path reuses this path's IR expressions.
+    void clearExpressionCache() {
+        cache.clear();
+    }
+
     List<Integer> decode(Model model) {
         // An unconstrained parameter may have no assignment in Z3's partial model.
         return inputs.stream().map(model::evaluate).map(n -> n == null ? 0 : n.intValue()).toList();
