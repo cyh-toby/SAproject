@@ -48,6 +48,43 @@ class LightSharingTest {
                     }
                 }
 
+                class Observed {
+                    int balance = 1;
+                    synchronized void book() { balance += 7; }
+                    synchronized int read() { return balance; }
+                    synchronized int divide() { return 42 / balance; }
+                    synchronized void copyTo(Observed other) { other.balance = balance + 1; }
+                    synchronized void check() {
+                            if (balance + 1 == 9) synchronized (Observed.class) {}
+                    }
+                    public static void main(int mode) throws InterruptedException {
+                        Observed a = new Observed(), b = new Observed();
+                        Thread writer = new Thread(() -> a.book());
+                        Thread reader = new Thread(() -> {
+                            if (mode == 0 || mode == 1) a.check();
+                            if (mode == 2) a.divide();
+                            if (mode == 3 && a.read() == 8) synchronized (Observed.class) {}
+                            if (mode == 4) a.copyTo(b);
+                            if (mode == 5) b.check();
+                        });
+                        if (mode == 0) { reader.start(); writer.start(); }
+                        else { writer.start(); reader.start(); }
+                        reader.join();
+                        writer.join();
+                    }
+                }
+
+                class RHS {
+                    int log;
+                    static int take(Object gate) { synchronized (gate) { return 1; } }
+                    public static void main(int n) throws InterruptedException {
+                        RHS obj = new RHS();
+                        Object gate = new Object();
+                        Thread writer = new Thread(() -> obj.log = take(gate) / n);
+                        synchronized (gate) { writer.start(); writer.join(); }
+                    }
+                }
+
                 class Bookkeeping {
                     static int total;
                     static final int[] counters = new int[1];
@@ -329,6 +366,35 @@ class LightSharingTest {
         assertEquals(2, result.waits().size());
         assertTrue(result.waits().stream().allMatch(w -> w.request().kind() == REQUIRE));
         analyze("Transfer", Map.of(0, 0), NO_DEADLOCK_WITHIN_BOUNDS);
+    }
+
+    @Test
+    void sharedTransferPreservesInputsAndDoesNotGuessBalances() {
+        var p = TaiEFrontend.load(classes, "light.Transfer");
+        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT);
+        assertEquals(DEADLOCK, r.status(), r.reason());
+        assertEquals(List.of(73), r.witness().inputs());
+        assertEquals(2, r.waits().size());
+        assertEquals(0, r.shared().readSlots());
+        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
+                Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(0, 0), 10000).status());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3, 4, 5})
+    void sharedBookkeepingProofIsPerObjectAndChecksBothVisitationOrders(int mode) {
+        var r = Analyzer.analyzeShared(TaiEFrontend.load(classes, "light.Observed"),
+                Bounds.DEFAULT, Map.of(0, mode), 10000);
+        assertEquals(mode == 5 ? NO_DEADLOCK_WITHIN_BOUNDS : UNKNOWN, r.status(), r.reason());
+        if (mode != 5) assertTrue(r.reason().contains("shared instance field"), r.reason());
+    }
+
+    @Test
+    void omittingAnInstanceStoreStillEvaluatesItsRightHandSide() {
+        var r = Analyzer.analyzeShared(TaiEFrontend.load(classes, "light.RHS"),
+                Bounds.DEFAULT, Map.of(0, 0), 10000);
+        assertEquals(DEADLOCK, r.status(), r.reason());
+        assertTrue(r.waits().stream().anyMatch(w -> w.request().kind() == JOIN));
     }
 
     @Test

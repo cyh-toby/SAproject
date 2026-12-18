@@ -54,8 +54,12 @@ final class SharedHeap {
         return next;
     }
 
+    boolean shared(int tid, Ref owner) {
+        return published.contains(owner) || owner.creator != tid;
+    }
+
     SharedHeap put(int tid, Field field, Object value, boolean isStatic) {
-        if (!isStatic && (published.contains(field.owner) || field.owner.creator != tid)) {
+        if (!isStatic && shared(tid, field.owner)) {
             throw unsupported("write to shared instance field " + field.signature);
         }
         var next = new SharedHeap(this);

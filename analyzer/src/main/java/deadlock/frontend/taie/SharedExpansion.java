@@ -39,6 +39,7 @@ import static deadlock.model.Expr.Op.*;
 final class SharedExpansion extends JavaExpansion {
     private final Program.ExpansionCheck check;
     private final boolean foldInitial;
+    private final InstanceFieldUses bookkeeping;
     private final Set<String> folded = new HashSet<>();
     private final Set<String> modified = new HashSet<>();
     private final Map<Integer, SharedGraph.Location> locations = new HashMap<>();
@@ -48,14 +49,15 @@ final class SharedExpansion extends JavaExpansion {
     private int steps;
 
     SharedExpansion(Map<String, JMethod> methods, Bounds bounds, Program.ExpansionCheck check) {
-        this(methods, bounds, check, true);
+        this(methods, bounds, check, true, true);
     }
 
     private SharedExpansion(Map<String, JMethod> methods, Bounds bounds, Program.ExpansionCheck check,
-                            boolean foldInitial) {
+                            boolean foldInitial, boolean omitBookkeeping) {
         super(methods, bounds, List.of());
         this.check = check;
         this.foldInitial = foldInitial;
+        this.bookkeeping = omitBookkeeping ? new InstanceFieldUses() : null;
     }
 
     SharedGraph compile(JMethod entry, JavaParameters parameters, Map<Integer, Integer> fixed) {
@@ -63,9 +65,13 @@ final class SharedExpansion extends JavaExpansion {
             return expandAll(entry, parameters, fixed);
         } catch (Invalidated ignored) {
             // No part of the speculative graph (including thread identities)
-            // can be kept. The second pass does not speculate. Both passes
-            // use the same deadline and neither has asserted solver constraints.
-            return new SharedExpansion(methods, bounds, check, false).expandAll(entry, parameters, fixed);
+            // can be kept. Each retry disables one optimization, with the
+            // original deadline and no permanent solver constraints.
+            return new SharedExpansion(methods, bounds, check, false, bookkeeping != null)
+                    .compile(entry, parameters, fixed);
+        } catch (ObservedStore ignored) {
+            return new SharedExpansion(methods, bounds, check, foldInitial, false)
+                    .compile(entry, parameters, fixed);
         }
     }
 
@@ -94,6 +100,10 @@ final class SharedExpansion extends JavaExpansion {
 
     private static final class Invalidated extends RuntimeException {
         Invalidated() { super(null, null, false, false); }
+    }
+
+    private static final class ObservedStore extends RuntimeException {
+        ObservedStore() { super(null, null, false, false); }
     }
 
     /** Non-scalar return alternatives resume the caller with separate continuations. */
@@ -450,6 +460,11 @@ final class SharedExpansion extends JavaExpansion {
                         } else result = access(key, null, null);
                     } else {
                         var cell = new SharedHeap.Field(owner, key);
+                        if (bookkeeping != null && !field.isStatic() && SharedHeap.scalar(field.getType().getName())
+                                && memory.shared(tid, owner)
+                                && !bookkeeping.readIsConsistent(cell, frame.code.cfg().getIR(), read)) {
+                            throw new ObservedStore();
+                        }
                         result = memory.fields.get(cell);
                         if (result == null) result = defaultValue(field.getType());
                     }
@@ -478,8 +493,11 @@ final class SharedExpansion extends JavaExpansion {
                     return;
                 }
                 if (field.isStatic() && parallel()) throw unsupported("shared reference or wide static store " + key);
+                var cell = new SharedHeap.Field(owner, key);
+                if (bookkeeping != null && !field.isStatic() && SharedHeap.scalar(field.getType().getName())
+                        && memory.shared(tid, owner) && bookkeeping.canOmit(cell)) return;
                 boolean promote = value instanceof Ref r && !memory.globals.containsKey(r);
-                memory = memory.put(tid, new SharedHeap.Field(owner, key), value, field.isStatic());
+                memory = memory.put(tid, cell, value, field.isStatic());
                 if (promote && value instanceof Ref r && memory.globals.containsKey(r)) {
                     // javac constructs and fills an array before assigning the static field.
                     // Preserve all previous private stores in their original order.
