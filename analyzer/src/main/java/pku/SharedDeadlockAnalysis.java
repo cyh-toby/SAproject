@@ -4,7 +4,7 @@ import deadlock.Analyzer;
 import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.config.AnalysisConfig;
 
-/** Opt-in whole-program analysis of shared Java globals under sequential consistency. */
+/** Opt-in whole-program analysis of the shared Java heap under sequential consistency. */
 public final class SharedDeadlockAnalysis extends ProgramAnalysis<Analyzer.Result> {
     public static final String ID = "deadlock-shared";
 

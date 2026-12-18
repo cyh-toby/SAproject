@@ -186,11 +186,9 @@ class SharedBoundariesTest {
     }
 
     @Test
-    void publicationFollowsOnlyTheReferencesStillInTheArray() {
+    void aReachableArrayCanStillBeUpdatedAfterPublication() {
         mainJoinsItself(analyze("Overwritten", Bounds.DEFAULT, Map.of(0, 0)), 0);
-        var live = analyze("Overwritten", Bounds.DEFAULT, Map.of(0, 1));
-        assertEquals(UNKNOWN, live.status(), live.reason());
-        assertNull(live.witness());
+        mainJoinsItself(analyze("Overwritten", Bounds.DEFAULT, Map.of(0, 1)), 1);
         mainJoinsItself(analyze("SameSymbolicSlot", Bounds.DEFAULT, Map.of()), 19);
     }
 

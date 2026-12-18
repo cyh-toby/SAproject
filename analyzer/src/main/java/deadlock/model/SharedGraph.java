@@ -14,13 +14,15 @@ import static deadlock.model.Event.Kind.*;
 /**
  * Guarded Java events in per-thread program order. Slot numbers below the entry
  * arity are user inputs. Each remaining slot denotes one dynamic shared read.
- * A global array has one location, irrespective of its length.
+ * An array has one location per allocation, irrespective of its length.
+ * Reference values are object numbers (zero for null) in 32-bit slots.
  * Negative JOIN keys stand for Thread objects whose possible starts are
  * resolved against the selected prefix, not the compiler's visitation order.
  */
 public record SharedGraph(EventGraph graph, int readSlots, Map<Integer, Location> locations,
                           Map<Integer, List<Integer>> lateJoins, int removed, int merges) {
-    public record Location(String name, Expr index) {
+    public record Location(String name, Expr index, boolean reference) {
+        public Location(String name, Expr index) { this(name, index, false); }
         public boolean array() { return index != null; }
     }
 
@@ -30,7 +32,9 @@ public record SharedGraph(EventGraph graph, int readSlots, Map<Integer, Location
     }
 
     /** Reconstructed from a concrete prefix, never from the SMT read-from choices. */
-    public record Access(String location, int source) {}
+    public record Access(String location, int source, boolean reference) {
+        public Access(String location, int source) { this(location, source, false); }
+    }
 
     public record Details(int readSlots, int removed, int merges, int candidates,
                           int refinedReads, Map<Integer, Access> accesses) {

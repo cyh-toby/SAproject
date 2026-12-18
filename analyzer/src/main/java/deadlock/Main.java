@@ -55,7 +55,7 @@ public final class Main {
                  @Parameters(index = "1", arity = "0..1", paramLabel = "ENTRY",
                          description = "Entry class or full static signature. Optional for a single source.") String signature,
                  @Option(names = "--shared",
-                         description = "Use full SMT encoding with sequentially consistent shared Java globals.") boolean shared,
+                         description = "Use full SMT encoding with a sequentially consistent shared Java heap.") boolean shared,
                  @Option(names = "--arg-count", defaultValue = "-1", paramLabel = "N",
                          description = "Number of symbolic main(String[]) arguments. -1 for automatic discovery.") int argCount,
                  @Option(names = "--max-call-depth", defaultValue = "4", paramLabel = "N",

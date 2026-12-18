@@ -485,11 +485,20 @@ class SharedGlobalsTest {
     }
 
     @Test
-    void aPublishedInstanceStillCannotBeMutated() {
+    void joiningTheWriterExposesItsInstanceStoreToTheParent() {
         var result = analyze("InstanceWrite", Map.of());
-        assertEquals(UNKNOWN, result.status());
-        assertFalse(result.reason().isBlank());
-        assertNull(result.witness());
+        var w = ring(result, 1);
+        assertEquals(JOIN, w.cycle().get(0).kind());
+        assertEquals(0, w.cycle().get(0).arg());
+        var write = writeOf(w, 1);
+        var join = w.prefix().stream().filter(s -> s.kind() == JOIN).findFirst().orElseThrow();
+        var read = reads(w).get(0);
+        assertEquals(join.arg(), write.tid());
+        assertEquals(0, read.tid());
+        assertEquals(1, read.arg());
+        assertTrue(w.prefix().indexOf(write) < w.prefix().indexOf(join));
+        assertTrue(w.prefix().indexOf(join) < w.prefix().indexOf(read));
+        assertEquals(write.eventId(), result.shared().accesses().get(read.eventId()).source());
     }
 
     @Test

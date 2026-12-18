@@ -31,7 +31,7 @@ public final class Report {
         if (graph.javaThreads()) {
             if (result.shared() != null) {
                 var stats = result.shared();
-                out.printf("Java shared globals  memory=SC  arrays=smashed  inputs=%d  read slots=%d%n",
+                out.printf("Java shared heap  memory=SC  arrays=smashed  inputs=%d  read slots=%d%n",
                         graph.inputs().size(), stats.readSlots());
                 out.printf("Guarded merges=%d  sliced accesses=%d  candidate writes=%d  refined array reads=%d%n",
                         stats.merges(), stats.removed(), stats.candidates(), stats.refinedReads());
@@ -71,7 +71,9 @@ public final class Report {
                 String description = operation(step, graph.javaThreads());
                 if (result.shared() != null && (step.kind() == Event.Kind.READ || step.kind() == Event.Kind.WRITE)) {
                     var access = result.shared().accesses().get(step.eventId());
-                    description += " e" + step.eventId() + " " + access.location() + " = " + step.arg();
+                    String value = access.reference() ? (step.arg() == 0 ? "null" : "object #" + step.arg())
+                            : Integer.toString(step.arg());
+                    description += " e" + step.eventId() + " " + access.location() + " = " + value;
                     if (step.kind() == Event.Kind.READ) {
                         description += access.source() < 0 ? " from initial" : " from e" + access.source();
                     }

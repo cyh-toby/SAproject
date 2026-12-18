@@ -113,12 +113,12 @@ public final class SharedReplay {
             String address = loc.name() + (loc.array() ? "[" + eval(loc.index()) + "]" : "");
             if (e.kind() == WRITE) {
                 memory.put(address, new Store(e.id(), eval(e.arg())));
-                accesses.put(e.id(), new SharedGraph.Access(address, -1));
+                accesses.put(e.id(), new SharedGraph.Access(address, -1, loc.reference()));
             } else {
                 var source = memory.getOrDefault(address, new Store(-1, 0));
                 if (values.set(e.arg().value(), source.value) != null) throw new IllegalArgumentException("Repeated read");
                 if (source.value != step.arg()) throw new IllegalArgumentException("Incorrect read at " + e.site());
-                accesses.put(e.id(), new SharedGraph.Access(address, source.event));
+                accesses.put(e.id(), new SharedGraph.Access(address, source.event, loc.reference()));
             }
         } else {
             if (!pending && e.kind() == CREATE) started[step.arg()] = alive[step.arg()] = true;

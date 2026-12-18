@@ -14,10 +14,8 @@ import java.util.Set;
 import static deadlock.frontend.taie.JavaHeap.*;
 
 /**
- * A persistent snapshot of the NON-shared Java state. Frames can share a snapshot
- * until a local store, thread construction, publication or array promotion.
- * Scalar snapshots contain only speculative pre-start initializer values.
- * All concurrent modifications are represented by guarded events.
+ * Persistent private heap and publication snapshots. Concurrent stores go
+ * through events, never into another thread's snapshot.
  */
 final class SharedHeap {
     record Field(Ref owner, String signature) {}
@@ -28,7 +26,7 @@ final class SharedHeap {
     final Map<Ref, Ref> runnables;
     final Set<Ref> published;
     final Set<Ref> staticRoots;
-    final Map<Ref, String> globals;
+    final Set<Ref> globals;
 
     SharedHeap() {
         fields = new HashMap<>();
@@ -36,7 +34,7 @@ final class SharedHeap {
         runnables = new HashMap<>();
         published = new HashSet<>();
         staticRoots = new HashSet<>();
-        globals = new HashMap<>();
+        globals = new HashSet<>();
     }
 
     private SharedHeap(SharedHeap source) {
@@ -45,7 +43,7 @@ final class SharedHeap {
         runnables = new HashMap<>(source.runnables);
         published = new HashSet<>(source.published);
         staticRoots = new HashSet<>(source.staticRoots);
-        globals = new HashMap<>(source.globals);
+        globals = new HashSet<>(source.globals);
     }
 
     SharedHeap bind(Ref thread, Ref target) {
@@ -58,16 +56,13 @@ final class SharedHeap {
         return published.contains(owner) || owner.creator != tid;
     }
 
-    SharedHeap put(int tid, Field field, Object value, boolean isStatic) {
-        if (!isStatic && shared(tid, field.owner)) {
-            throw unsupported("write to shared instance field " + field.signature);
-        }
+    SharedHeap put(Field field, Object value, boolean isStatic) {
         var next = new SharedHeap(this);
         next.fields.put(field, value);
         if (isStatic) {
             next.staticRoots.add(field.owner);
             if (value instanceof Ref r && r.type instanceof ArrayType array && scalar(array.elementType().getName())) {
-                next.globals.putIfAbsent(r, field.signature + "#" + r.id);
+                next.globals.add(r);
             }
         }
         return next;
@@ -80,8 +75,7 @@ final class SharedHeap {
         };
     }
 
-    SharedHeap store(int tid, Ref ref, Expr index, Object value) {
-        if (published.contains(ref) || ref.creator != tid) throw unsupported("write to shared non-global array");
+    SharedHeap store(Ref ref, Expr index, Object value) {
         var next = new SharedHeap(this);
         // A private overwrite kills the old reference, including for publication.
         // Keep possible aliases, dropping only proven matches.
@@ -93,13 +87,17 @@ final class SharedHeap {
         return next;
     }
 
-    SharedHeap publish(Ref thread) {
+    SharedHeap publish(int tid, Ref root, boolean start) {
+        if (!start && shared(tid, root)) return this;
         var next = new SharedHeap(this);
         var todo = new ArrayDeque<Object>();
-        todo.add(thread);
-        todo.addAll(staticRoots);
+        todo.add(root);
+        if (start) todo.addAll(staticRoots);
         while (!todo.isEmpty()) {
-            if (!(todo.remove() instanceof Ref r) || !next.published.add(r)) continue;
+            // Only the creator can promote a private snapshot. A forwarded
+            // object from another worker is already shared, but its fields
+            // may be missing here. Never bless an empty snapshot as initial.
+            if (!(todo.remove() instanceof Ref r) || r.creator != tid || !next.published.add(r)) continue;
             fields.forEach((k, v) -> { if (k.owner == r) todo.add(v); });
             for (var e : elements.getOrDefault(r, List.of())) todo.add(e.value);
             if (runnables.get(r) != null) todo.add(runnables.get(r));

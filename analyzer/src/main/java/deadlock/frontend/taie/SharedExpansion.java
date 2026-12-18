@@ -10,6 +10,7 @@ import deadlock.model.SourceSite;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.cfg.CFGEdge;
 import pascal.taie.ir.exp.NewArray;
+import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.*;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Modifier;
@@ -17,6 +18,7 @@ import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ReferenceType;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -39,7 +41,11 @@ import static deadlock.model.Expr.Op.*;
 final class SharedExpansion extends JavaExpansion {
     private final Program.ExpansionCheck check;
     private final boolean foldInitial;
-    private final InstanceFieldUses bookkeeping;
+    private final ReferenceChoices references;
+    // Only the signatures of potentially modified references survive a
+    // restart. Object identities and read slots belong to exactly one graph.
+    private final Set<String> mutable;
+    private final Set<String> assumedStable = new HashSet<>();
     private final Set<String> folded = new HashSet<>();
     private final Set<String> modified = new HashSet<>();
     private final Map<Integer, SharedGraph.Location> locations = new HashMap<>();
@@ -49,29 +55,30 @@ final class SharedExpansion extends JavaExpansion {
     private int steps;
 
     SharedExpansion(Map<String, JMethod> methods, Bounds bounds, Program.ExpansionCheck check) {
-        this(methods, bounds, check, true, true);
+        this(methods, bounds, check, true, new HashSet<>());
     }
 
     private SharedExpansion(Map<String, JMethod> methods, Bounds bounds, Program.ExpansionCheck check,
-                            boolean foldInitial, boolean omitBookkeeping) {
+                            boolean foldInitial, Set<String> mutable) {
         super(methods, bounds, List.of());
         this.check = check;
         this.foldInitial = foldInitial;
-        this.bookkeeping = omitBookkeeping ? new InstanceFieldUses() : null;
+        this.mutable = mutable;
+        references = new ReferenceChoices(check);
     }
 
     SharedGraph compile(JMethod entry, JavaParameters parameters, Map<Integer, Integer> fixed) {
-        try {
-            return expandAll(entry, parameters, fixed);
-        } catch (Invalidated ignored) {
-            // No part of the speculative graph (including thread identities)
-            // can be kept. Each retry disables one optimization, with the
-            // original deadline and no permanent solver constraints.
-            return new SharedExpansion(methods, bounds, check, false, bookkeeping != null)
-                    .compile(entry, parameters, fixed);
-        } catch (ObservedStore ignored) {
-            return new SharedExpansion(methods, bounds, check, foldInitial, false)
-                    .compile(entry, parameters, fixed);
+        var pass = this;
+        while (true) {
+            try {
+                var graph = pass.expandAll(entry, parameters, fixed);
+                // A store reached via a newly discovered receiver may disprove
+                // an earlier snapshot. Never keep any part of such a graph.
+                if (pass.assumedStable.stream().noneMatch(mutable::contains)) return graph;
+                pass = new SharedExpansion(methods, bounds, check, pass.foldInitial, mutable);
+            } catch (Invalidated ignored) {
+                pass = new SharedExpansion(methods, bounds, check, false, mutable);
+            }
         }
     }
 
@@ -80,7 +87,10 @@ final class SharedExpansion extends JavaExpansion {
         var args = parameters.arguments(heap, entry, fixed);
         var main = heap.allocate(World.get().getTypeSystem().getClassType("java.lang.Thread"), 0);
         tasks.add(new GuardedTask(null, main, new Target(entry, null, args), new SharedHeap()));
-        for (int i = 0; i < tasks.size(); i++) tasks.get(i).expand();
+        int expanded = 0;
+        do {
+            while (expanded < tasks.size()) tasks.get(expanded++).expand();
+        } while (references.advance());
         var descriptions = tasks.stream().map(t -> new EventGraph.ThreadInstance(t.tid, t.parent,
                 t.target == null ? "<java.lang.Thread: void run()>" : t.target.method().getSignature(),
                 List.of())).toList();
@@ -102,8 +112,11 @@ final class SharedExpansion extends JavaExpansion {
         Invalidated() { super(null, null, false, false); }
     }
 
-    private static final class ObservedStore extends RuntimeException {
-        ObservedStore() { super(null, null, false, false); }
+    /** A suspended invoke, with the monitor acquired at synchronized entry. */
+    private record Caller(JavaFrame frame, Ref implicit, Caller outer) {
+        Caller freeze() {
+            return new Caller(new JavaFrame(frame), implicit, outer == null ? null : outer.freeze());
+        }
     }
 
     /** Non-scalar return alternatives resume the caller with separate continuations. */
@@ -136,12 +149,15 @@ final class SharedExpansion extends JavaExpansion {
 
     private final class GuardedTask extends Task {
         private SharedHeap memory;
+        private Caller caller;
+        private BitSet after;
         private final Set<String> atBirth;
         private Expr guard = ONE;
 
         GuardedTask(GuardedTask parent, Ref thread, Target target, SharedHeap memory) {
             super(parent, thread, target);
             this.memory = memory;
+            after = parent == null ? new BitSet() : parent.after;
             atBirth = Set.copyOf(initialized);
         }
 
@@ -182,6 +198,14 @@ final class SharedExpansion extends JavaExpansion {
             site = new SourceSite(target == null ? "<java.lang.Thread: void run()>" : target.method().getSignature(),
                     -1, -1, List.of(), 0);
             try {
+                if (tid == 0 && !target.args().isEmpty() && target.args().get(0) instanceof Ref args
+                        && args.commandLine) {
+                    for (var arg : args.initialArguments()) {
+                        guard = of(LT, arg.index(), args.length);
+                        writeReference("array#" + args.id, arg.index(), arg.value());
+                    }
+                    guard = ONE;
+                }
                 if (target == null) emit(EXIT, 0);
                 else for (var arm : visit(target, List.of())) {
                     site = arm.site;
@@ -208,11 +232,24 @@ final class SharedExpansion extends JavaExpansion {
             throw new Truncated();
         }
 
+        private void writeReference(String name, Expr index, Object value) {
+            access(name, index, identity(value), true);
+            references.store(name, index, tid, value);
+        }
+
+        private static Expr identity(Object value) {
+            return value == Null.VALUE ? ZERO : constant(ref(value).id);
+        }
+
         private Expr access(String location, Expr index, Expr value) {
+            return access(location, index, value, false);
+        }
+
+        private Expr access(String location, Expr index, Expr value, boolean reference) {
             int id = events.size();
             boolean read = value == null;
             if (read) value = input(nextRead++);
-            locations.put(id, new SharedGraph.Location(location, index));
+            locations.put(id, new SharedGraph.Location(location, index, reference));
             events.add(new Event(id, tid, read ? READ : WRITE, site, guard, value, false, ""));
             return value;
         }
@@ -232,7 +269,12 @@ final class SharedExpansion extends JavaExpansion {
         }
 
         @Override void bind(Ref t, Ref work) { memory = memory.bind(t, work); }
-        @Override Ref runnable(Ref t) { return memory.runnables.get(t); }
+        @Override Ref runnable(Ref t) {
+            if (t.creator != tid && !memory.published.contains(t)) {
+                throw unsupported("uncertain Thread target lifetime");
+            }
+            return memory.runnables.get(t);
+        }
 
         @Override void start(Ref child) {
             if (initializing) throw unsupported("start during class initialization");
@@ -243,7 +285,7 @@ final class SharedExpansion extends JavaExpansion {
             if (handles.size() >= bounds.maxThreads()) throw unsupported("MAX_THREADS");
             if (tasks.size() >= Math.max(256, bounds.maxThreads())) throw unsupported("thread expansion limit");
             var work = worker(child);
-            memory = memory.publish(child);
+            memory = memory.publish(tid, child, true);
             var task = new GuardedTask(this, child, work, memory);
             handles.put(child, task.tid);
             tasks.add(task);
@@ -333,6 +375,10 @@ final class SharedExpansion extends JavaExpansion {
 
             List<Arm> run(JavaFrame first) {
                 enqueue(first, guard);
+                return drain();
+            }
+
+            List<Arm> drain() {
                 while (!todo.isEmpty()) {
                     var batch = todo.pollFirstEntry();
                     for (var p : batch.getValue()) {
@@ -401,14 +447,21 @@ final class SharedExpansion extends JavaExpansion {
                 }
                 if (stmt instanceof Monitor m) {
                     monitor(ref(frame.value(m.getObjectRef())), m.isEnter());
+                } else if (stmt instanceof InstanceOf test) {
+                    var exp = test.getRValue();
+                    var value = frame.value(exp.getValue());
+                    boolean matches = value != Null.VALUE && World.get().getTypeSystem()
+                            .isSubtype(exp.getCheckedType(), ref(value).type);
+                    frame.locals.put(test.getLValue(), matches ? ONE : ZERO);
                 } else if (stmt instanceof New n) {
                     if (n.getRValue() instanceof NewArray a) {
                         var length = integer(frame.value(a.getLength()));
                         conditions.require(of(GE, length, ZERO), "negative array size");
                         frame.locals.put(n.getLValue(), heap.array(a.getType(), length, tid));
                     } else frame.locals.put(n.getLValue(), allocate(frame, n));
+                    references.allocated(ref(frame.value(n.getLValue())), after);
                 } else if (stmt instanceof LoadField read) {
-                    loadField(frame, read);
+                    if (!loadField(frame, read)) return false;
                 } else if (stmt instanceof StoreField write) {
                     storeField(frame, write);
                 } else if (stmt instanceof LoadArray read) {
@@ -417,29 +470,38 @@ final class SharedExpansion extends JavaExpansion {
                 } else if (stmt instanceof StoreArray write) {
                     storeArray(frame, write);
                 } else if (stmt instanceof Invoke call) {
-                    SourceSite caller = site;
+                    SourceSite callSite = site;
+                    caller = new Caller(frame, implicit, caller);
                     try {
                         Object result = invoke(frame, call);
-                        site = caller;
+                        if (call.isDynamic() && result instanceof Ref fresh) references.allocated(fresh, after);
+                        site = callSite;
                         bindResult(frame, call, result);
                     } catch (Alternatives branches) {
-                        site = caller;
-                        for (var arm : branches.arms) {
-                            restore(arm.state, arm.guard);
-                            if (call.isDynamic()) {
-                                cut(guard, true, "branching callback in string concatenation");
-                                continue;
-                            }
-                            var next = new JavaFrame(frame);
-                            bindResult(next, call, arm.value);
-                            next.advance();
-                            enqueue(next, guard);
-                        }
+                        site = callSite;
+                        returns(frame, branches.arms);
                         return false;
+                    } finally {
+                        caller = caller.outer;
                     }
                 } else frame.local(heap);
                 frame.advance();
                 return guard != ZERO;
+            }
+
+            private void returns(JavaFrame frame, List<Arm> arms) {
+                var call = (Invoke) frame.stmt;
+                for (var arm : arms) {
+                    restore(arm.state, arm.guard);
+                    if (call.isDynamic()) {
+                        cut(guard, true, "branching callback in string concatenation");
+                        continue;
+                    }
+                    var next = new JavaFrame(frame);
+                    bindResult(next, call, arm.value);
+                    next.advance();
+                    enqueue(next, guard);
+                }
             }
 
             private void bindResult(JavaFrame frame, Invoke call, Object value) {
@@ -449,7 +511,55 @@ final class SharedExpansion extends JavaExpansion {
                 }
             }
 
-            private void loadField(JavaFrame frame, LoadField read) {
+            // Reference reads suspend the current path. Each alternative is
+            // resumed with a concrete receiver under slot == object number.
+            // All callers are frozen: another worker may supply an object
+            // after this invocation has already returned on a different arm.
+            private void suspend(JavaFrame frame, Var destination, String name, Expr index, boolean initialNull) {
+                var slot = access(name, index, null, true);
+                var saved = new Pending(new JavaFrame(frame), guard, snapshot());
+                var parents = caller == null ? null : caller.freeze();
+                var monitor = implicit;
+                var prior = after;
+                references.load(name, index, tid, slot.value(), initialNull, value -> {
+                    after = references.prerequisites(prior, slot.value(), value);
+                    restore(saved.state, and(saved.guard, of(EQ, slot, identity(value))));
+                    var next = new JavaFrame(saved.frame);
+                    next.locals.put(destination, value);
+                    next.advance();
+                    caller = parents;
+                    try {
+                        var arms = new Flow(monitor).run(next);
+                        while (caller != null && !arms.isEmpty()) {
+                            var call = caller;
+                            caller = call.outer;
+                            site = call.frame.site(iterations);
+                            var continuation = new Flow(call.implicit);
+                            continuation.returns(call.frame, arms);
+                            arms = continuation.drain();
+                        }
+                        for (var arm : arms) {
+                            site = arm.site;
+                            guard = arm.guard;
+                            emit(EXIT, 0);
+                        }
+                    } finally {
+                        caller = null;
+                    }
+                });
+            }
+
+            // A direct snapshot is safe only when the object was reachable
+            // at start or local publication, and no concurrent store changes
+            // the field. An object received from another worker may have
+            // entirely different constructor writes; always read its events.
+            private boolean stable(Ref owner, String key, boolean isStatic) {
+                if (mutable.contains(key) || !isStatic && !memory.published.contains(owner)) return false;
+                assumedStable.add(key);
+                return true;
+            }
+
+            private boolean loadField(JavaFrame frame, LoadField read) {
                 var access = read.getFieldAccess();
                 var field = access.getFieldRef().resolve();
                 Object result;
@@ -459,29 +569,30 @@ final class SharedExpansion extends JavaExpansion {
                 } else {
                     var owner = base(frame, access);
                     String key = field.getSignature();
+                    var cell = new SharedHeap.Field(owner, key);
+                    var initial = memory.fields.get(cell);
+                    boolean shared = field.isStatic() ? parallel() : memory.shared(tid, owner);
                     if (field.isStatic() && SharedHeap.scalar(field.getType().getName())) {
-                        // Initializer values, including entry overrides before
-                        // start, can determine loop sizes and reference aliases.
-                        // The first concurrent store must be reachable with
-                        // the pre-start value, so folding cannot hide it.
-                        var initial = memory.fields.get(new SharedHeap.Field(owner, key));
-                        if (foldInitial && !initializing && !modified.contains(key)
-                                && initial instanceof Expr v) {
+                        if (foldInitial && !initializing && !modified.contains(key) && initial instanceof Expr v) {
                             if (parallel()) folded.add(key);
                             result = v;
                         } else result = access(key, null, null);
+                    } else if (shared && SharedHeap.scalar(field.getType().getName())) {
+                        result = access(key + "#" + owner.id, null, null);
+                    } else if (shared && field.getType() instanceof ReferenceType
+                            && !stable(owner, key, field.isStatic())) {
+                        suspend(frame, read.getLValue(), field.isStatic() ? key : key + "#" + owner.id,
+                                null, !(initial instanceof Ref));
+                        return false;
                     } else {
-                        var cell = new SharedHeap.Field(owner, key);
-                        if (bookkeeping != null && !field.isStatic() && SharedHeap.scalar(field.getType().getName())
-                                && memory.shared(tid, owner)
-                                && !bookkeeping.readIsConsistent(cell, frame.code.cfg().getIR(), read)) {
-                            throw new ObservedStore();
+                        if (shared && !field.isStatic() && !memory.published.contains(owner)) {
+                            throw unsupported("unavailable constructor value " + key);
                         }
-                        result = memory.fields.get(cell);
-                        if (result == null) result = defaultValue(field.getType());
+                        result = initial == null ? defaultValue(field.getType()) : initial;
                     }
                 }
                 frame.locals.put(read.getLValue(), result);
+                return true;
             }
 
             private void storeField(JavaFrame frame, StoreField write) {
@@ -489,34 +600,36 @@ final class SharedExpansion extends JavaExpansion {
                 var field = access.getFieldRef().resolve();
                 var owner = base(frame, access);
                 String key = field.getSignature();
+                var cell = new SharedHeap.Field(owner, key);
                 Object value = frame.value(write.getRValue());
-                if (field.isStatic() && SharedHeap.scalar(field.getType().getName())) {
+                boolean shared = field.isStatic() ? parallel() : memory.shared(tid, owner);
+                String address = field.isStatic() ? key : key + "#" + owner.id;
+                if (SharedHeap.scalar(field.getType().getName())) {
                     var stored = integer(JavaFrame.checked(field.getType(), value));
-                    if (foldInitial) {
-                        var cell = new SharedHeap.Field(owner, key);
-                        if (initializing || (!parallel() && memory.fields.containsKey(cell))) {
-                            memory = memory.put(tid, cell, stored, true);
-                        } else if (parallel()) {
-                            if (folded.contains(key)) throw new Invalidated();
-                            modified.add(key);
+                    if (field.isStatic()) {
+                        if (foldInitial) {
+                            if (initializing || (!parallel() && memory.fields.containsKey(cell))) {
+                                memory = memory.put(cell, stored, true);
+                            } else if (parallel()) {
+                                if (folded.contains(key)) throw new Invalidated();
+                                modified.add(key);
+                            }
                         }
-                    }
-                    access(key, null, stored);
+                    } else if (!shared) memory = memory.put(cell, stored, false);
+                    // Keep constructor writes at their actual program point.
+                    // The backward slice removes all unobserved private stores.
+                    access(address, null, stored);
                     return;
                 }
-                if (field.isStatic() && parallel()) throw unsupported("shared reference or wide static store " + key);
-                var cell = new SharedHeap.Field(owner, key);
-                if (bookkeeping != null && !field.isStatic() && SharedHeap.scalar(field.getType().getName())
-                        && memory.shared(tid, owner) && bookkeeping.canOmit(cell)) return;
-                boolean promote = value instanceof Ref r && !memory.globals.containsKey(r);
-                memory = memory.put(tid, cell, value, field.isStatic());
-                if (promote && value instanceof Ref r && memory.globals.containsKey(r)) {
-                    // javac constructs and fills an array before assigning the static field.
-                    // Preserve all previous private stores in their original order.
-                    for (var init : memory.elements.getOrDefault(r, List.of())) {
-                        access(memory.globals.get(r), init.index(), integer(init.value()));
+                if (field.getType() instanceof ReferenceType) {
+                    writeReference(address, null, value);
+                    if (shared) {
+                        mutable.add(key);
+                        if (value instanceof Ref r) memory = memory.publish(tid, r, false);
+                        return;
                     }
-                }
+                } else if (shared) throw unsupported("shared wide field store " + key);
+                memory = memory.put(cell, value, field.isStatic());
             }
 
             private void storeArray(JavaFrame frame, StoreArray store) {
@@ -524,10 +637,22 @@ final class SharedExpansion extends JavaExpansion {
                 var array = ref(frame.value(access.getBase()));
                 Expr index = integer(frame.value(access.getIndex()));
                 array.checkIndex(index, conditions);
-                Object value = JavaFrame.checked(((ArrayType) array.type).elementType(), frame.value(store.getRValue()));
-                var key = memory.globals.get(array);
-                if (key != null) access(key, index, integer(value));
-                else memory = memory.store(tid, array, index, value);
+                var type = ((ArrayType) array.type).elementType();
+                Object value = JavaFrame.checked(type, frame.value(store.getRValue()));
+                boolean shared = memory.shared(tid, array);
+                String name = "array#" + array.id;
+                if (type instanceof ReferenceType) {
+                    writeReference(name, index, value);
+                    if (shared) {
+                        mutable.add(array.type.getName());
+                        if (value instanceof Ref r) memory = memory.publish(tid, r, false);
+                        return;
+                    }
+                } else {
+                    access(name, index, integer(value));
+                    if (shared || memory.globals.contains(array)) return;
+                }
+                memory = memory.store(array, index, value);
             }
 
             private void loadArray(JavaFrame frame, LoadArray load) {
@@ -535,17 +660,25 @@ final class SharedExpansion extends JavaExpansion {
                 var array = ref(frame.value(access.getBase()));
                 Expr index = integer(frame.value(access.getIndex()));
                 array.checkIndex(index, conditions);
-                var key = memory.globals.get(array);
-                if (key != null) {
-                    frame.locals.put(load.getLValue(), access(key, index, null));
+                var type = ((ArrayType) array.type).elementType();
+                boolean shared = memory.shared(tid, array);
+                if (SharedHeap.scalar(type.getName()) && (shared || memory.globals.contains(array))) {
+                    frame.locals.put(load.getLValue(), access("array#" + array.id, index, null));
                     frame.advance();
                     enqueue(frame, guard);
+                    return;
+                }
+                if (type instanceof ReferenceType && shared && !stable(array, array.type.getName(), false)) {
+                    if (array.commandLine) {
+                        conditions.require(of(LT, index, constant(array.initialArguments().size())),
+                                "unknown command-line slot; set arg-count");
+                    }
+                    suspend(frame, load.getLValue(), "array#" + array.id, index, !array.commandLine);
                     return;
                 }
                 // Private arrays, including arrays of locks, retain exact aliases.
                 // A reference-valued load may lead to different lock identities.
                 var entries = memory.elements.getOrDefault(array, List.of());
-                var type = ((ArrayType) array.type).elementType();
                 if (SharedHeap.scalar(type.getName())) {
                     Expr value = ZERO;
                     for (var e : entries) value = of(ITE, of(EQ, index, e.index()), integer(e.value()), value);

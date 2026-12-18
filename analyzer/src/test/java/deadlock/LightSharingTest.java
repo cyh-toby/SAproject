@@ -375,18 +375,61 @@ class LightSharingTest {
         assertEquals(DEADLOCK, r.status(), r.reason());
         assertEquals(List.of(73), r.witness().inputs());
         assertEquals(2, r.waits().size());
-        assertEquals(0, r.shared().readSlots());
+        // Slots may be allocated before slicing. The balance must not enter
+        // the final scheduling query or the replay certificate.
+        assertTrue(r.graph().events().stream().noneMatch(e -> e.kind() == READ || e.kind() == WRITE));
+        assertTrue(r.shared().accesses().isEmpty());
         assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
                 Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(0, 0), 10000).status());
     }
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 2, 3, 4, 5})
-    void sharedBookkeepingProofIsPerObjectAndChecksBothVisitationOrders(int mode) {
+    void sharedInstanceUpdatesCannotInventWaitsOrZeroDivisors(int mode) {
         var r = Analyzer.analyzeShared(TaiEFrontend.load(classes, "light.Observed"),
                 Bounds.DEFAULT, Map.of(0, mode), 10000);
-        assertEquals(mode == 5 ? NO_DEADLOCK_WITHIN_BOUNDS : UNKNOWN, r.status(), r.reason());
-        if (mode != 5) assertTrue(r.reason().contains("shared instance field"), r.reason());
+        // Both possible balances (1 before book(), 8 afterwards) are
+        // nonzero. No thread holds Observed.class while waiting for a.
+        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, r.status(), r.reason());
+        assertNull(r.witness());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"InstanceChoice", "LockChoice"})
+    void sharedHeapResolvesChoicesThatAreUnknownInLightMode(String name) {
+        var r = Analyzer.analyzeShared(TaiEFrontend.load(classes, "light." + name),
+                Bounds.DEFAULT, Map.of(), 10000);
+        assertEquals(DEADLOCK, r.status(), r.reason());
+        assertEquals(2, r.waits().size());
+        assertTrue(r.waits().stream().anyMatch(w -> w.request().kind() == JOIN && w.owner() == 1));
+        assertTrue(r.waits().stream().anyMatch(w -> w.request().kind() == REQUIRE && w.owner() == 0));
+        var read = r.witness().prefix().stream().filter(s -> s.kind() == READ && s.tid() == 1)
+                .findFirst().orElseThrow();
+        int source = r.shared().accesses().get(read.eventId()).source();
+        assertTrue(r.witness().prefix().stream().anyMatch(s -> s.eventId() == source
+                && s.kind() == WRITE && s.tid() == 0 && s.arg() == read.arg()));
+    }
+
+    @Test
+    void sharedReferenceCopiedThroughAPrivateArrayCanSelectALock() {
+        var p = TaiEFrontend.load(classes, "light.ReferenceCopy");
+        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 10000);
+        assertEquals(DEADLOCK, r.status(), r.reason());
+        assertEquals(List.of(4), r.witness().inputs());
+        assertEquals(2, r.waits().size());
+        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
+                Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(0, 0), 10000).status());
+    }
+
+    @Test
+    void sharedModeFollowsTheWholeStaticInstanceAndArrayValueChain() {
+        var p = TaiEFrontend.load(classes, "light.OwnReads");
+        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 10000);
+        assertEquals(DEADLOCK, r.status(), r.reason());
+        assertEquals(List.of(23), r.witness().inputs());
+        assertEquals(2, r.waits().size());
+        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
+                Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(0, 24), 10000).status());
     }
 
     @Test
