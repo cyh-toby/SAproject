@@ -10,7 +10,7 @@
     max-threads: 16
     timeout-ms: 30000
 
-- description: Bounded Java deadlock detection with sequentially consistent shared globals
+- description: Bounded Java deadlock detection with an SC shared heap and monitor wait sets
   analysisClass: pku.SharedDeadlockAnalysis
   id: deadlock-shared
   options:

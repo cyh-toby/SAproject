@@ -25,15 +25,19 @@ public final class SmtEncoder {
 
     private static final int MAX_JAVA_PATHS = 1024;
 
-    /** A candidate needs replay. Two nulls mean that both the cycle and coverage queries were UNSAT. */
-    public record Result(Candidate candidate, String unknownReason) {}
+    /** An incomplete pure waiting loop calls for a deeper graph, never a negative verdict. */
+    public record Result(Candidate candidate, String unknownReason, boolean deepenWaits) {
+        public Result(Candidate candidate, String unknownReason) {
+            this(candidate, unknownReason, false);
+        }
+    }
 
     /** Graph for the witness, a reachable gap, or one representative negative path. */
     public record JavaResult(Result result, EventGraph graph, int paths, long expansionNanos,
                              boolean beforeWrites) {}
 
     public record SharedResult(Result result, SharedGraph compiled, int candidates,
-                               int refinedReads, long expansionNanos) {}
+                               int refinedReads, long expansionNanos, int waitDepth) {}
 
     /** One guarded formula for every thread, with incremental cycle, array and gap checks. */
     public static SharedResult solveShared(Program.JavaExpansion program, Bounds bounds,
@@ -50,22 +54,68 @@ public final class SmtEncoder {
                 prover.addConstraint(ints.guard(domain));
                 if (prover.isUnsat()) throw new IllegalArgumentException("No valid input satisfies the entry domain");
             }
-            long start = System.nanoTime();
             var check = new ExpansionChecks(ints, program.inputs().size(), prover, shutdown);
-            var compiled = program.sharedBuilder().build(bounds, fixed, check).slice();
-            long expansion = System.nanoTime() - start - check.solverNanos;
-            ints.reserveReads(compiled);
-            var memory = new SharedMemory(compiled, formulas, prover, ints, shutdown);
-            var result = schedule(formulas, prover, shutdown, ints, compiled.graph(), memory, bounds);
-            if (result.candidate() != null) {
-                var decoded = result.candidate();
-                // Internal memory symbols are derived from the chosen interleaving.
-                // They are never user inputs and are deliberately absent during replay.
-                result = new Result(new Candidate(decoded.inputs().subList(0, program.inputs().size()),
-                        decoded.prefix(), decoded.cycle()), null);
+            long expansion = 0;
+            boolean probe = bounds.maxIterations() > 1;
+            while (true) {
+                shutdown.shutdownIfNecessary();
+                long start = System.nanoTime();
+                var compiled = program.sharedBuilder().build(bounds, fixed, check).slice();
+                expansion += System.nanoTime() - start;
+                // Nested monitor protocols can block on the very first pass.
+                // Cap each thread's local expansion only. The original total
+                // ITER constraint and every live thread still matter. A CUT
+                // never counts as a blocked frontier and a miss proves nothing.
+                if (probe && compiled.graph().events().size() >= 96 &&
+                        compiled.graph().events().stream().anyMatch(e -> e.kind() == Event.Kind.WAIT)
+                        && compiled.graph().events().stream().anyMatch(e -> e.kind() == Event.Kind.ITER)) {
+                    probe = false;
+                    var shallow = new Bounds(bounds.maxCallDepth(), 1, bounds.maxThreadDepth(), bounds.maxThreads());
+                    start = System.nanoTime();
+                    var first = program.sharedBuilder().build(shallow, fixed, check).slice();
+                    expansion += System.nanoTime() - start;
+                    if (first.graph().events().size() < compiled.graph().events().size()) {
+                        prover.push();
+                        ints.reserveReads(first);
+                        var memory = new SharedMemory(first, formulas, prover, ints, shutdown);
+                        var hit = new PrefixEncoding(formulas, prover, shutdown, ints, first.graph(), memory)
+                                .solve(bounds, true);
+                        if (hit.candidate() != null) {
+                            return sharedResult(program, hit, first, memory, expansion, check);
+                        }
+                        prover.pop();
+                        ints.dropReads(program.inputs().size());
+                    }
+                }
+                boolean canRetry = compiled.graph().events().stream().anyMatch(e ->
+                        e.kind() == Event.Kind.CUT && Event.WAIT_DEPTH.equals(e.reason()));
+                // Keep input/domain constraints and one deadline. Event numbers,
+                // read slots and guards are private to each depth.
+                if (canRetry) prover.push();
+                ints.reserveReads(compiled);
+                var memory = new SharedMemory(compiled, formulas, prover, ints, shutdown);
+                var result = schedule(formulas, prover, shutdown, ints, compiled.graph(), memory, bounds);
+                if (result.deepenWaits()) {
+                    prover.pop();
+                    ints.dropReads(program.inputs().size());
+                    check.deepenWaits();
+                    continue;
+                }
+                return sharedResult(program, result, compiled, memory, expansion, check);
             }
-            return new SharedResult(result, compiled, memory.candidates, memory.refinedReads, expansion);
         });
+    }
+
+    private static SharedResult sharedResult(Program.JavaExpansion program, Result result,
+            SharedGraph graph, SharedMemory memory, long expansion, ExpansionChecks check) {
+        var decoded = result.candidate();
+        if (decoded != null) {
+            // Internal memory symbols are derived from the chosen interleaving.
+            result = new Result(new Candidate(decoded.inputs().subList(0, program.inputs().size()),
+                    decoded.prefix(), decoded.cycle(), decoded.blocked(), decoded.wakeups()), null);
+        }
+        return new SharedResult(result, graph, memory.candidates, memory.refinedReads,
+                expansion - check.solverNanos, check.waitDepth());
     }
 
     /**
@@ -169,7 +219,8 @@ public final class SmtEncoder {
             ShutdownNotifier shutdown, JavaInts ints, EventGraph graph, SharedMemory memory,
             Bounds bounds) throws Exception {
         if (graph.javaThreads() && graph.events().size() >= 64
-                && (memory == null || memory.synchronizationOnly())) {
+                && (memory == null || memory.synchronizationOnly()
+                && graph.events().stream().noneMatch(e -> e.kind() == Event.Kind.WAIT || e.kind().signals()))) {
             var prefix = firstAcquisitions(graph);
             if (prefix != null) {
                 prover.push();

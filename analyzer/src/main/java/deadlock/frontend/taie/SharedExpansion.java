@@ -106,7 +106,7 @@ final class SharedExpansion extends JavaExpansion {
 
     private record Arm(Expr guard, Context state, Object value, SourceSite site) {}
     private record Pending(JavaFrame frame, Expr guard, Context state) {}
-    private record Position(int iterations, int index, int entries) {}
+    private record Position(int iterations, int waitIterations, int index, int entries) {}
 
     private static final class Invalidated extends RuntimeException {
         Invalidated() { super(null, null, false, false); }
@@ -150,6 +150,7 @@ final class SharedExpansion extends JavaExpansion {
     private final class GuardedTask extends Task {
         private SharedHeap memory;
         private Caller caller;
+        private final int ancestorIterations;
         private BitSet after;
         private final Set<String> atBirth;
         private Expr guard = ONE;
@@ -157,6 +158,9 @@ final class SharedExpansion extends JavaExpansion {
         GuardedTask(GuardedTask parent, Ref thread, Target target, SharedHeap memory) {
             super(parent, thread, target);
             this.memory = memory;
+            // Every execution reaching this task has already paid for all
+            // loop entries on its chain of successful starts.
+            ancestorIterations = parent == null ? 0 : parent.ancestorIterations + parent.iterations;
             after = parent == null ? new BitSet() : parent.after;
             atBirth = Set.copyOf(initialized);
         }
@@ -177,7 +181,8 @@ final class SharedExpansion extends JavaExpansion {
         };
 
         private Context snapshot() {
-            return new Context(iterations, Map.copyOf(holds), Map.copyOf(handles), memory, Set.copyOf(initialized));
+            return new Context(iterations, Map.copyOf(holds), Map.copyOf(handles),
+                    memory, Set.copyOf(initialized));
         }
 
         private void restore(Context state, Expr path) {
@@ -232,6 +237,13 @@ final class SharedExpansion extends JavaExpansion {
             throw new Truncated();
         }
 
+        @Override void enterLoop() {
+            if (iterations >= bounds.maxIterations() - ancestorIterations) {
+                truncate("MAX_TOTAL_LOOP_ITERATIONS");
+            }
+            super.enterLoop();
+        }
+
         private void writeReference(String name, Expr index, Object value) {
             access(name, index, identity(value), true);
             references.store(name, index, tid, value);
@@ -256,6 +268,27 @@ final class SharedExpansion extends JavaExpansion {
 
         @Override boolean parallel() { return tid != 0 || handles.size() > 1; }
         @Override List<Integer> initializerContext() { return site.calls(); }
+
+        @Override boolean monitorCall(Ref receiver, String signature, List<Object> args) {
+            var kind = switch (signature) {
+                case "void wait()", "void wait(long)", "void wait(long,int)" -> WAIT;
+                case "void notify()" -> NOTIFY;
+                case "void notifyAll()" -> NOTIFY_ALL;
+                default -> null;
+            };
+            if (kind == null) return false;
+            if (receiver == null || holds.getOrDefault(receiver.id, 0) <= 0) {
+                throw unsupported(signature + " without owning its monitor");
+            }
+            if (!args.isEmpty() && !args.get(0).equals(0L)) throw unsupported("timed Object.wait");
+            if (args.size() == 2) conditions.require(of(EQ, integer(args.get(1)), ZERO), "timed Object.wait");
+            emit(kind, receiver.id);
+            // WAIT atomically registers and drops *all* recursive claims.
+            // Only the return path continues here, with the original depth.
+            // No other lock changes. The solver may stop between the pair.
+            if (kind == WAIT) emit(REACQUIRE, receiver.id);
+            return true;
+        }
 
         @Override void join(Ref receiver) {
             if (handles.containsKey(receiver) || receiver.creator == tid) {
@@ -331,6 +364,7 @@ final class SharedExpansion extends JavaExpansion {
         private final class Flow {
             private final TreeMap<Position, List<Pending>> todo = new TreeMap<>(Comparator
                     .comparingInt(Position::iterations).thenComparingInt(Position::index)
+                    .thenComparingInt(Position::waitIterations)
                     .thenComparingInt(Position::entries));
             private final List<Arm> ends = new ArrayList<>();
             private final Ref implicit;
@@ -339,7 +373,7 @@ final class SharedExpansion extends JavaExpansion {
 
             private void enqueue(JavaFrame frame, Expr path) {
                 if (path == ZERO) return;
-                var at = new Position(iterations, frame.stmt.getIndex(), frame.entries());
+                var at = new Position(iterations, frame.waitIterations, frame.stmt.getIndex(), frame.entries());
                 var waiting = todo.computeIfAbsent(at, k -> new ArrayList<>());
                 var state = snapshot();
                 for (int i = 0; i < waiting.size(); i++) {
@@ -390,7 +424,15 @@ final class SharedExpansion extends JavaExpansion {
                                 check.run();
                                 if (++steps > 200_000) throw new IllegalStateException("Shared Java instruction limit");
                                 site = frame.site(iterations);
-                                for (int i = entries; i > 0; i--) enterLoop();
+                                if (entries == 1 && frame.code.loops().waitBody(frame.stmt)) {
+                                    if (frame.waitIterations == check.waitDepth()) {
+                                        // Reachability of this point is a separate SMT
+                                        // query. It cannot serve as a blocked thread.
+                                        cut(guard, true, Event.WAIT_DEPTH);
+                                        throw new Truncated();
+                                    }
+                                    frame.waitIterations++;
+                                } else for (int i = entries; i > 0; i--) enterLoop();
                                 if (!step(frame)) break;
                                 // Only one continuation and no pending predecessor
                                 // that could merge with it. Keep the current state
@@ -578,7 +620,11 @@ final class SharedExpansion extends JavaExpansion {
                             result = v;
                         } else result = access(key, null, null);
                     } else if (shared && SharedHeap.scalar(field.getType().getName())) {
-                        result = access(key + "#" + owner.id, null, null);
+                        // As for reference fields, a published constructor value is
+                        // provisional. A shared store anywhere invalidates the entire
+                        // pass, including choices already made using this value.
+                        result = initial instanceof Expr v && stable(owner, key, false)
+                                ? v : access(key + "#" + owner.id, null, null);
                     } else if (shared && field.getType() instanceof ReferenceType
                             && !stable(owner, key, field.isStatic())) {
                         suspend(frame, read.getLValue(), field.isStatic() ? key : key + "#" + owner.id,
@@ -616,6 +662,7 @@ final class SharedExpansion extends JavaExpansion {
                             }
                         }
                     } else if (!shared) memory = memory.put(cell, stored, false);
+                    else mutable.add(key);
                     // Keep constructor writes at their actual program point.
                     // The backward slice removes all unobserved private stores.
                     access(address, null, stored);

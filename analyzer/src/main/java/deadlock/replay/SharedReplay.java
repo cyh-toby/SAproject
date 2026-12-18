@@ -62,9 +62,11 @@ public final class SharedReplay {
         var run = new SharedReplay(compiled, bounds, witness.inputs());
         for (var step : witness.prefix()) run.execute(step, false);
         for (var step : witness.cycle()) run.execute(step, true);
+        for (var step : witness.blocked()) run.execute(step, true);
         var g = compiled.graph();
         var concrete = new EventGraph(g.inputs(), run.sync, g.threadCount(), g.threads(), true);
-        var projection = new Candidate(witness.inputs(), run.prefix, witness.cycle());
+        var projection = new Candidate(witness.inputs(), run.prefix, witness.cycle(),
+                witness.blocked(), witness.wakeups());
         return new Checked(JavaReplay.check(concrete, bounds, projection), Map.copyOf(run.accesses));
     }
 
@@ -74,9 +76,16 @@ public final class SharedReplay {
 
     private Event next(int thread) {
         var events = locals.get(thread);
+        boolean afterWait = pc[thread] > 0 && events.get(pc[thread] - 1).kind() == WAIT;
         while (pc[thread] < events.size()) {
             var e = events.get(pc[thread]++);
-            if (eval(e.guard()) != 0) return e;
+            if (eval(e.guard()) == 0) continue;
+            // No heap access or no-op join can slip through the projection
+            // between a wait and the reacquisition that lets Java code resume.
+            if (afterWait && e.kind() != REACQUIRE) {
+                throw new IllegalArgumentException("Missing reacquisition on T" + thread);
+            }
+            return e;
         }
         throw new IllegalArgumentException("No further event on T" + thread);
     }
@@ -123,7 +132,8 @@ public final class SharedReplay {
         } else {
             if (!pending && e.kind() == CREATE) started[step.arg()] = alive[step.arg()] = true;
             if (!pending && e.kind() == EXIT) alive[e.tid()] = false;
-            sync.add(new Event(sync.size(), e.tid(), e.kind(), e.site(), Expr.ONE,
+            // The witness refers to original ids, even after filtering heap operations.
+            sync.add(new Event(e.id(), e.tid(), e.kind(), e.site(), Expr.ONE,
                     Expr.constant(step.arg()), e.unknown(), e.reason()));
             if (!pending) prefix.add(step);
         }

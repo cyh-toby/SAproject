@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REV = "6964d9b27065a778b988ebf619e8c66b9a797ec5"  # jpf-core java-17
 DEAD = "DEADLOCK"
+BLOCKED = "GLOBAL_BLOCKED"
 CLEAR = "NO_DEADLOCK_WITHIN_BOUNDS"
 
 # Each control uses the positive example's triggering input. Then falsify
@@ -70,8 +71,9 @@ def build_jpf(repo, work):
     (work / "site.properties").write_text("jpf-core = ${config_path}\n", encoding="ascii")
 
 
-def catalog(work, shared_demos=False, heap=False):
-    cases = ROOT / "benchmarks" / ("heap" if heap else "shared" if shared_demos else "java")
+def catalog(work, shared_demos=False, heap=False, wait=False):
+    suite = "wait" if wait else "heap" if heap else "shared" if shared_demos else "java"
+    cases = ROOT / "benchmarks" / suite
 
     def rows(name):
         with (cases / name).open(encoding="utf-8") as f:
@@ -98,9 +100,9 @@ def catalog(work, shared_demos=False, heap=False):
             args = ", ".join(f"Integer.parseInt(a[{i}])" for i in range(arities[name]))
             adapters.append(f"class Start{name} {{ public static void main(String[] a) throws Exception "
                             f"{{ {name}.main({args}); }} }}")
-    if heap and (not fixed or zero or adapters):
-        raise ValueError("Expected concrete inputs for each standard heap benchmark entry")
-    if not heap and not shared_demos and (not fixed or not zero):
+    if (heap or wait) and (not fixed or zero or adapters):
+        raise ValueError(f"Expected concrete inputs for each standard {suite} benchmark entry")
+    if suite == "java" and (not fixed or not zero):
         raise ValueError("Expected both fixed-input and argument-free benchmark cases")
     javac(cases, work / "targets", sources, "--release", "17")
     if adapters:
@@ -143,26 +145,31 @@ def jpf_result(report, target, values):
     return "UNKNOWN", states[1]
 
 
-def taie_result(report, name, values, cycle, shared_demos=False):
-    verdict = re.search(r"^(DEADLOCK|NO_DEADLOCK_WITHIN_BOUNDS)  <(\w+): void main\(", report, re.M)
+def taie_result(report, name, values, cycle, shared_demos=False, wait=False):
+    verdict = re.search(r"^(DEADLOCK|GLOBAL_BLOCKED|NO_DEADLOCK_WITHIN_BOUNDS)  <(\w+): void main\(", report, re.M)
     if not verdict or verdict[2] != name:
         return "UNKNOWN"
-    if shared_demos and "Java shared heap  memory=SC" not in report:
+    if (shared_demos or wait) and "Java shared heap  memory=SC" not in report:
         return "UNKNOWN"
-    if verdict[1] == DEAD:
-        ring = re.search(r"^Cycle: (.*)$", report, re.M)
-        if (not ring or "replay OK" not in report or ring[1].count("--> T") != int(cycle)
-                or shared_demos and not re.search(r"\bREAD e\d+ .* from e\d+\b", report)
+    if verdict[1] in (DEAD, BLOCKED):
+        if ("replay OK" not in report
+                or shared_demos and not wait and not re.search(r"\bREAD e\d+ .* from e\d+\b", report)
                 or values and "\nInput values: " + " ".join(values) + "\n" not in report):
+            return "INVALID_WITNESS"
+        ring = re.search(r"^Cycle: (.*)$", report, re.M)
+        if verdict[1] == DEAD:
+            if not ring or ring[1].count("--> T") != int(cycle):
+                return "INVALID_WITNESS"
+        elif not wait or ring or int(cycle) or "Global blockage:" not in report:
             return "INVALID_WITNESS"
     return verdict[1]
 
 
-def compare(work, out, timeout, shared_demos=False, heap=False):
+def compare(work, out, timeout, shared_demos=False, heap=False, wait=False):
     lib = ROOT / "analyzer/build/install/analyzer/lib"
     failures = 0
-    queries = catalog(work, shared_demos, heap)
-    shared = shared_demos or heap
+    queries = catalog(work, shared_demos, heap, wait)
+    shared = shared_demos or heap or wait
     javac(Path(__file__).resolve().parent, work / "batch", [Path("Batch.java")])
     jpf_commands, taie_commands, targets = [], [], []
     for row in queries:
@@ -192,8 +199,12 @@ def compare(work, out, timeout, shared_demos=False, heap=False):
             name, inputs = row["class"], row["inputs"]
             target, values = targets[i]
             jp, states = jpf_result(jpf[i], target, values)
-            ta = taie_result(taie[i], name, values, row["cycle"], shared)
-            match = jp == ta == row["expected"] and jp in (DEAD, CLEAR)
+            ta = taie_result(taie[i], name, values, row["cycle"], shared, wait)
+            # JPF's NotDeadlockedProperty reports both kinds of stalled VM
+            # as deadlock. The analyzer must still classify the witness exactly.
+            expected = row["expected"]
+            expected_jpf = DEAD if wait and expected == BLOCKED else expected
+            match = ta == expected and jp == expected_jpf and jp in (DEAD, CLEAR)
             failures += not match
             writer.writerow([name, inputs, row["expected"], jp, ta, states, str(match).lower()])
             f.flush()
@@ -208,14 +219,15 @@ if __name__ == "__main__":
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--shared-demos", action="store_true", help="Check benchmarks/shared with --shared")
     suites.add_argument("--heap", action="store_true", help="Check benchmarks/heap with --shared")
+    suites.add_argument("--wait", action="store_true", help="Check benchmarks/wait with --shared")
     parser.add_argument("--out", type=Path, help="Override the per-suite report directory")
     parser.add_argument("--timeout", type=int, default=300, help="Per-tool timeout in seconds")
     args = parser.parse_args()
     if not (ROOT / "analyzer/build/install/analyzer/lib/analyzer.jar").is_file():
         parser.error("Build :analyzer:installDist first")
-    suite = "jpf-heap" if args.heap else "jpf-shared" if args.shared_demos else "jpf"
+    suite = "jpf-wait" if args.wait else "jpf-heap" if args.heap else "jpf-shared" if args.shared_demos else "jpf"
     output = (args.out or ROOT / "analyzer/build/benchmarks" / suite).resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         build_jpf(args.jpf.resolve(), Path(tmp))
-        raise SystemExit(int(compare(Path(tmp), output, args.timeout, args.shared_demos, args.heap)))
+        raise SystemExit(int(compare(Path(tmp), output, args.timeout, args.shared_demos, args.heap, args.wait)))

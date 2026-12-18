@@ -37,7 +37,11 @@ public record SharedGraph(EventGraph graph, int readSlots, Map<Integer, Location
     }
 
     public record Details(int readSlots, int removed, int merges, int candidates,
-                          int refinedReads, Map<Integer, Access> accesses) {
+                          int refinedReads, Map<Integer, Access> accesses, int waitDepth) {
+        public Details(int readSlots, int removed, int merges, int candidates,
+                       int refinedReads, Map<Integer, Access> accesses) {
+            this(readSlots, removed, merges, candidates, refinedReads, accesses, 1);
+        }
         public Details {
             accesses = Map.copyOf(accesses);
         }

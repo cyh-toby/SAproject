@@ -21,7 +21,7 @@ import java.util.Map;
 public final class Analyzer {
     private Analyzer() {}
 
-    public enum Status { DEADLOCK, NO_DEADLOCK_WITHIN_BOUNDS, UNKNOWN }
+    public enum Status { DEADLOCK, GLOBAL_BLOCKED, NO_DEADLOCK_WITHIN_BOUNDS, UNKNOWN }
 
     public record Result(Status status, String reason, EventGraph graph, Candidate witness,
                          List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos, int javaPaths,
@@ -70,10 +70,10 @@ public final class Analyzer {
                 var replay = SharedReplay.check(compiled, bounds, candidate);
                 waits = replay.waits();
                 accesses = replay.accesses();
-                status = Status.DEADLOCK;
+                status = candidate.blocked().isEmpty() ? Status.DEADLOCK : Status.GLOBAL_BLOCKED;
             }
             var details = new SharedGraph.Details(compiled.readSlots(), compiled.removed(), compiled.merges(),
-                    search.candidates(), search.refinedReads(), accesses);
+                    search.candidates(), search.refinedReads(), accesses, search.waitDepth());
             return new Result(status, reason == null ? "" : reason, graph, candidate, waits,
                     System.nanoTime() - start, solver, 0, details);
         } catch (Exception | LinkageError e) {

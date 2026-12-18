@@ -63,6 +63,9 @@ final class JavaFrame {
     private final JavaDecisions path;
     private Stmt previous;
     Stmt stmt;
+    // Only used by the shared pass. Retries belong to one dynamic loop,
+    // not to the rest of this method or to later calls to the same code.
+    int waitIterations;
 
     JavaFrame(Code code, Target target, List<Integer> calls, JavaDecisions path) {
         this.code = code;
@@ -82,10 +85,12 @@ final class JavaFrame {
         this.path = source.path;
         this.previous = source.previous;
         this.stmt = source.stmt;
+        this.waitIterations = source.waitIterations;
         locals.putAll(source.locals);
     }
 
     void jump(Stmt destination) {
+        if (waitIterations > 0 && !code.loops().sameWaitLoop(stmt, destination)) waitIterations = 0;
         previous = stmt;
         stmt = destination;
     }
@@ -128,8 +133,7 @@ final class JavaFrame {
         boolean branch = stmt instanceof If test && path.test(binary(test.getCondition()));
         for (var edge : code.cfg.getOutEdgesOf(stmt)) {
             if (code.cfg.isExit(edge.target()) || (edge.getKind() == CFGEdge.Kind.IF_TRUE) != branch) continue;
-            previous = stmt;
-            stmt = edge.target();
+            jump(edge.target());
             return;
         }
         throw unsupported("missing normal successor of " + stmt);

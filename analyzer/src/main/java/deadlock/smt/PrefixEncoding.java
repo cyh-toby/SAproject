@@ -37,10 +37,13 @@ final class PrefixEncoding {
     private final List<Occurrence> locks = new ArrayList<>();
     private final List<Gap> gaps = new ArrayList<>();
     private final boolean javaThreads;
+    private final WaitSetEncoding waitSets;
+    private final List<BooleanFormula> asleep = new ArrayList<>();
 
     private static final class ThreadTrace {
         final List<Occurrence> events = new ArrayList<>();
         final List<BooleanFormula> waits = new ArrayList<>();
+        final List<BooleanFormula> blocked = new ArrayList<>();
         final BooleanFormula member;
         IntegerFormula birth;
         IntegerFormula exit;
@@ -58,6 +61,7 @@ final class PrefixEncoding {
         BooleanFormula front;
         IntegerFormula end; // REQUIRE interval end, or H if still held
         BooleanFormula held;
+        BooleanFormula notified; // only on REACQUIRE
         IntegerFormula resolvedJoin;
 
         Occurrence(Event event, IntegerFormula time, BooleanFormula done) {
@@ -83,6 +87,8 @@ final class PrefixEncoding {
         // Thread.currentThread() is a valid handle even in main. Sync handles
         // are only issued by CREATE, so a raw zero must remain invalid there.
         javaThreads = graph.javaThreads();
+        waitSets = memory != null && graph.events().stream().anyMatch(e -> e.kind() == WAIT)
+                ? new WaitSetEncoding(formulas, prover, shutdown) : null;
         b = formulas.getBooleanFormulaManager();
         z = formulas.getIntegerFormulaManager();
         horizon = z.makeNumber(0);
@@ -107,7 +113,11 @@ final class PrefixEncoding {
                 prover.addConstraint(b.implication(e.done, z.equal(child.birth, horizon)));
                 child.birth = b.ifThenElse(e.done, time, child.birth);
             }
-            if (event.kind() == REQUIRE) locks.add(e);
+            var kind = event.kind();
+            if (kind.acquires()) locks.add(e);
+            if (waitSets != null && (kind == WAIT || kind == REACQUIRE || kind.signals())) {
+                e.notified = waitSets.register(event, time, e.done);
+            }
         }
         // Java program order, births, successful joins and conflicting
         // critical sections are strictly ordered. SharedMemory also orders
@@ -116,9 +126,15 @@ final class PrefixEncoding {
     }
 
     SmtEncoder.Result solve(Bounds bounds) throws Exception {
+        return solve(bounds, false);
+    }
+
+    SmtEncoder.Result solve(Bounds bounds, boolean witnessOnly) throws Exception {
         encodePrefixes(bounds);
         if (memory != null) memory.encode();
+        if (waitSets != null) waitSets.encode();
         boolean paired = javaThreads && pairConcreteLocks();
+        if (!paired && waitSets != null) paired = pairGuardedLocks();
         if (!paired) encodeIntervals();
         encodeReleasesAndJoins(paired);
         var members = new ArrayList<BooleanFormula>();
@@ -128,11 +144,12 @@ final class PrefixEncoding {
             prover.addConstraint(b.implication(thread.member, b.or(thread.waits)));
             members.add(thread.member);
         }
-        var cycle = b.or(members);
+        var cycle = waitSets != null && singleMonitorWithoutJoinCycle() ? b.makeFalse() : b.or(members);
+        var global = globalBlockage();
         if (memory != null && memory.hasWeakUpdates()) {
-            // The scalar array abstraction over-approximates both queries.
-            // If neither is possible we can skip all symbolic index equalities.
-            prover.push(b.or(cycle, b.or(gaps.stream().map(Gap::reachable).toList())));
+            // Refine for any possible finding, including a wait-loop cutoff.
+            prover.push(witnessOnly ? b.or(cycle, global)
+                    : b.or(cycle, global, b.or(gaps.stream().map(Gap::reachable).toList())));
             shutdown.shutdownIfNecessary();
             boolean excluded = prover.isUnsat();
             prover.pop();
@@ -143,13 +160,35 @@ final class PrefixEncoding {
         shutdown.shutdownIfNecessary();
         if (!prover.isUnsat()) {
             try (Model model = prover.getModel()) {
-                return new SmtEncoder.Result(decode(model), null);
+                return new SmtEncoder.Result(decode(model, false), null);
             }
         }
         // Unsupported suffixes cannot invalidate a legal witness. For a negative result,
         // however, an unsupported operation reachable at the frontier matters.
         prover.pop();
-        if (!gaps.isEmpty()) {
+        if (waitSets != null) {
+            prover.push(global);
+            shutdown.shutdownIfNecessary();
+            if (!prover.isUnsat()) {
+                try (Model model = prover.getModel()) {
+                    return new SmtEncoder.Result(decode(model, true), null);
+                }
+            }
+            prover.pop();
+        }
+        if (!witnessOnly && !gaps.isEmpty()) {
+            if (memory != null) {
+                var retries = gaps.stream().filter(g -> Event.WAIT_DEPTH.equals(g.reason))
+                        .map(Gap::reachable).toList();
+                if (!retries.isEmpty()) {
+                    prover.push(b.or(retries));
+                    shutdown.shutdownIfNecessary();
+                    boolean feasible = !prover.isUnsat();
+                    prover.pop();
+                    if (feasible) return new SmtEncoder.Result(null, Event.WAIT_DEPTH, true);
+                    if (retries.size() == gaps.size()) return new SmtEncoder.Result(null, null);
+                }
+            }
             prover.addConstraint(b.or(gaps.stream().map(Gap::reachable).toList()));
             shutdown.shutdownIfNecessary();
             if (!prover.isUnsat()) {
@@ -162,6 +201,40 @@ final class PrefixEncoding {
             }
         }
         return new SmtEncoder.Result(null, null);
+    }
+
+    // With just one reentrant lock its owner cannot block on a second
+    // resource unless it can join. Ignore join-only launchers if no other
+    // thread ever joins them. Notification waits still need the global query.
+    private boolean singleMonitorWithoutJoinCycle() {
+        var joins = threads.stream().flatMap(t -> t.events.stream())
+                .filter(e -> e.event.kind() == JOIN).toList();
+        var launchers = new java.util.BitSet();
+        for (var join : joins) launchers.set(join.event.tid());
+        for (var join : joins) {
+            var target = join.event.arg();
+            if (target.op() != Expr.Op.CONST || target.value() < 0 || launchers.get(target.value())) return false;
+        }
+        for (var lock : locks) {
+            if (launchers.get(lock.event.tid()) || lock.event.arg().op() != Expr.Op.CONST
+                    || lock.event.arg().value() != locks.get(0).event.arg().value()) return false;
+        }
+        return true;
+    }
+
+    // Every born thread must have exited or be genuinely unable to advance.
+    // No CUT (including a bound), ordinary instruction, or ready reacquisition
+    // on a free monitor can satisfy this query. Require a notification waiter
+    // to distinguish it from an ordinary cycle or an abandoned explicit lock.
+    private BooleanFormula globalBlockage() {
+        if (waitSets == null) return b.makeFalse();
+        var conditions = new ArrayList<BooleanFormula>();
+        conditions.add(b.or(asleep));
+        for (var thread : threads) {
+            conditions.add(b.or(z.equal(thread.birth, horizon), z.lessThan(thread.exit, horizon),
+                    b.or(thread.blocked)));
+        }
+        return b.and(conditions);
     }
 
     private void encodePrefixes(Bounds bounds) throws InterruptedException {
@@ -183,6 +256,11 @@ final class PrefixEncoding {
                         if (e.event.unknown()) gaps.add(new Gap(e.front, e.event, e.event.reason()));
                     }
                     case ITER -> iterations.add(b.ifThenElse(e.done, z.makeNumber(1), horizon));
+                    case REACQUIRE -> {
+                        var waiting = b.and(e.front, b.not(e.notified));
+                        asleep.add(waiting);
+                        thread.blocked.add(waiting);
+                    }
                 }
                 var next = e.event.kind() == EXIT ? horizon : e.time;
                 previous = b.ifThenElse(guard, next, previous);
@@ -215,10 +293,10 @@ final class PrefixEncoding {
             var open = new HashMap<Integer, Occurrence>();
             for (var e : thread.events) {
                 var kind = e.event.kind();
-                if (kind != REQUIRE && kind != RELEASE) continue;
+                if (!kind.acquires() && !kind.releases()) continue;
                 if (e.event.guard() != Expr.ONE || e.event.arg().op() != Expr.Op.CONST) return false;
                 int key = e.event.arg().value();
-                if (kind == REQUIRE) {
+                if (kind.acquires()) {
                     if (open.put(key, e) != null) return false;
                 } else {
                     var acquire = open.remove(key);
@@ -242,6 +320,56 @@ final class PrefixEncoding {
         return true;
     }
 
+    // A Java monitor has a concrete identity even on a guarded branch. Track
+    // ownership forward and share the next-release expression across adjacent
+    // acquisitions in reverse. This avoids quadratic local matching on retries.
+    private boolean pairGuardedLocks() throws InterruptedException {
+        for (var thread : threads) for (var e : thread.events) {
+            var k = e.event.kind();
+            if ((k.acquires() || k.releases()) && e.event.arg().op() != Expr.Op.CONST) return false;
+        }
+        var byLock = new HashMap<Integer, List<Occurrence>>();
+        for (var thread : threads) {
+            var owns = new HashMap<Integer, BooleanFormula>();
+            for (var e : thread.events) {
+                shutdown.shutdownIfNecessary();
+                var kind = e.event.kind();
+                if (!kind.acquires() && !kind.releases()) continue;
+                int key = e.event.arg().value();
+                var before = owns.getOrDefault(key, b.makeFalse());
+                if (kind.acquires()) {
+                    prover.addConstraint(b.implication(e.done, b.not(before)));
+                    owns.put(key, b.or(e.done, before));
+                } else {
+                    prover.addConstraint(b.implication(e.done, before));
+                    gaps.add(new Gap(b.and(e.front, b.not(before)), e.event, "release without ownership"));
+                    owns.put(key, b.and(b.not(e.done), before));
+                }
+            }
+            var next = new HashMap<Integer, IntegerFormula>();
+            for (int i = thread.events.size() - 1; i >= 0; i--) {
+                var e = thread.events.get(i);
+                var kind = e.event.kind();
+                if (!kind.acquires() && !kind.releases()) continue;
+                shutdown.shutdownIfNecessary();
+                int key = e.event.arg().value();
+                var end = next.getOrDefault(key, horizon);
+                if (kind.releases()) {
+                    next.put(key, b.ifThenElse(e.done, e.time, end));
+                } else {
+                    e.end = end;
+                    e.held = b.and(e.done, z.equal(end, horizon));
+                    var others = byLock.computeIfAbsent(key, k -> new ArrayList<>());
+                    for (var other : others) {
+                        if (other.event.tid() != e.event.tid()) conflict(e, other, b.makeTrue());
+                    }
+                    others.add(e);
+                }
+            }
+        }
+        return true;
+    }
+
     private void encodeIntervals() throws InterruptedException {
         // Reverse selection picks the first completed release of the same lock in this
         // thread. Disjointness below ensures two acquisitions cannot claim one release.
@@ -252,7 +380,7 @@ final class PrefixEncoding {
             for (int i = local.size() - 1; i >= 0; --i) {
                 var r = local.get(i);
                 if (r == a) break;
-                if (r.event.kind() != RELEASE) continue;
+                if (!r.event.kind().releases()) continue;
                 var same = ints.equal(a.event.arg(), r.event.arg());
                 if (!b.isFalse(same)) a.end = b.ifThenElse(b.and(r.done, same), r.time, a.end);
             }
@@ -278,8 +406,12 @@ final class PrefixEncoding {
     }
 
     private void waitOnLock(Occurrence request, Occurrence owner, BooleanFormula same) {
-        threads.get(request.event.tid()).waits.add(b.and(request.front, same, owner.held,
-                threads.get(owner.event.tid()).member));
+        if (waitSets != null && request.event.tid() == owner.event.tid()) return;
+        var blocked = b.and(request.front, same, owner.held);
+        if (request.notified != null) blocked = b.and(blocked, request.notified);
+        var thread = threads.get(request.event.tid());
+        thread.waits.add(b.and(blocked, threads.get(owner.event.tid()).member));
+        if (waitSets != null) thread.blocked.add(blocked);
     }
 
     private void encodeReleasesAndJoins(boolean paired) throws InterruptedException {
@@ -287,12 +419,12 @@ final class PrefixEncoding {
             for (Occurrence e : thread.events) {
                 shutdown.shutdownIfNecessary();
                 // A paired release can only be reached after its acquisition.
-                if (e.event.kind() == RELEASE && !paired) {
+                if (e.event.kind().releases() && !paired) {
                     var matches = new ArrayList<BooleanFormula>();
                     var holds = new ArrayList<BooleanFormula>();
                     for (Occurrence a : thread.events) {
                         if (a == e) break;
-                        if (a.event.kind() != REQUIRE) continue;
+                        if (!a.event.kind().acquires()) continue;
                         var same = ints.equal(a.event.arg(), e.event.arg());
                         if (b.isFalse(same)) continue;
                         // A completed time is unique within this thread. The
@@ -318,6 +450,9 @@ final class PrefixEncoding {
                         valid.add(created);
                         complete.add(b.and(created, z.lessThan(target.exit, e.time)));
                         thread.waits.add(b.and(e.front, created, target.member));
+                        if (waitSets != null) {
+                            thread.blocked.add(b.and(e.front, created, z.equal(target.exit, horizon)));
+                        }
                     }
                     prover.addConstraint(b.implication(e.done, b.or(complete)));
                     gaps.add(new Gap(b.and(e.front, b.not(b.or(valid))), e.event, "invalid join handle"));
@@ -339,17 +474,18 @@ final class PrefixEncoding {
             join.resolvedJoin = b.ifThenElse(born, z.makeNumber(id), join.resolvedJoin);
             prover.addConstraint(b.implication(b.and(join.done, born), z.lessThan(target.exit, join.time)));
             thread.waits.add(b.and(join.front, born, target.member));
+            if (waitSets != null) thread.blocked.add(b.and(join.front, born, z.equal(target.exit, horizon)));
         }
     }
 
-    private Candidate decode(Model model) throws InterruptedException {
+    private Candidate decode(Model model, boolean global) throws InterruptedException {
         var inputs = ints.decode(model);
         var cache = new IdentityHashMap<Expr, Integer>();
         var ticks = new TreeMap<BigInteger, List<Step>>();
         var waiting = new HashMap<Integer, Step>();
         int start = -1;
         for (ThreadTrace thread : threads) {
-            boolean selected = Boolean.TRUE.equals(model.evaluate(thread.member));
+            boolean selected = global || Boolean.TRUE.equals(model.evaluate(thread.member));
             for (Occurrence e : thread.events) {
                 shutdown.shutdownIfNecessary();
                 var event = e.event;
@@ -368,10 +504,15 @@ final class PrefixEncoding {
             }
         }
         var ordered = ticks.values().stream().flatMap(List::stream).toList();
+        var wakes = waitSets == null ? java.util.Map.<Integer, Integer>of() : waitSets.decode(model);
+        if (global) {
+            var frontier = new TreeMap<>(waiting);
+            return new Candidate(inputs, ordered, List.of(), List.copyOf(frontier.values()), wakes);
+        }
         var owners = new HashMap<Integer, Integer>();
         for (Step step : ordered) {
-            if (step.kind() == REQUIRE) owners.put(step.arg(), step.tid());
-            if (step.kind() == RELEASE) owners.remove(step.arg());
+            if (step.kind().acquires()) owners.put(step.arg(), step.tid());
+            if (step.kind().releases()) owners.remove(step.arg());
         }
         // The selected set can include tails and multiple rings. Stop at the first repeat.
         var visited = new HashMap<Integer, Integer>();
@@ -383,6 +524,6 @@ final class PrefixEncoding {
             walk.add(step);
             tid = step.kind() == JOIN ? step.arg() : owners.get(step.arg());
         }
-        return new Candidate(inputs, ordered, walk.subList(visited.get(tid), walk.size()));
+        return new Candidate(inputs, ordered, walk.subList(visited.get(tid), walk.size()), List.of(), wakes);
     }
 }

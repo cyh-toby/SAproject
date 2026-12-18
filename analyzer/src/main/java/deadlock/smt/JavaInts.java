@@ -63,6 +63,11 @@ final class JavaInts {
         cache.clear();
     }
 
+    void dropReads(int arity) {
+        inputs.subList(arity, inputs.size()).clear();
+        clearExpressionCache();
+    }
+
     void reserveReads(SharedGraph compiled) throws InterruptedException {
         int base = inputs.size();
         // Substitute zero for holes left by slicing. No retained expression

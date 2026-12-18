@@ -4,6 +4,16 @@ import pascal.taie.analysis.graph.cfg.CFG;
 import pascal.taie.analysis.graph.cfg.CFGEdge;
 import pascal.taie.ir.stmt.Goto;
 import pascal.taie.ir.stmt.If;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.LoadField;
+import pascal.taie.ir.stmt.LoadArray;
+import pascal.taie.ir.stmt.AssignLiteral;
+import pascal.taie.ir.stmt.Nop;
+import pascal.taie.ir.stmt.Binary;
+import pascal.taie.ir.stmt.Unary;
+import pascal.taie.ir.stmt.Cast;
+import pascal.taie.ir.stmt.Copy;
+import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Return;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.util.graph.Dominators;
@@ -21,6 +31,7 @@ final class LoopEntries {
     private final CFG<Stmt> cfg;
     private final Dominators<Stmt> dom;
     private final Map<CFGEdge<Stmt>, Integer> counts = new HashMap<>();
+    private final Map<Stmt, Stmt> waitRegions = new HashMap<>();
 
     LoopEntries(CFG<Stmt> cfg) {
         this.cfg = cfg;
@@ -39,6 +50,12 @@ final class LoopEntries {
 
     int count(CFGEdge<Stmt> edge) {
         return counts.getOrDefault(edge, 0);
+    }
+
+    boolean waitBody(Stmt stmt) { return waitRegions.get(stmt) == stmt; }
+
+    boolean sameWaitLoop(Stmt from, Stmt to) {
+        return waitRegions.get(from) == waitRegions.get(to);
     }
 
     private void mark(Stmt head, List<Stmt> tails) {
@@ -71,6 +88,9 @@ final class LoopEntries {
         if (body == head && !bottomTests.isEmpty()) {
             throw new UnsupportedOperationException("ambiguous loop latches at IR " + head.getIndex());
         }
+        if (bottomTests.isEmpty() && tails.size() == 1 && pureWait(loop, body, tails.get(0))) {
+            loop.forEach(stmt -> waitRegions.put(stmt, body));
+        }
         for (var edge : cfg.getInEdgesOf(body)) {
             // An inner loop can start at this same statement. Its back edges
             // do not start another iteration of the surrounding loop.
@@ -78,6 +98,47 @@ final class LoopEntries {
                 counts.merge(edge, 1, Integer::sum);
             }
         }
+    }
+
+    // A conservative bytecode pattern for while (test) monitor.wait().
+    // Exactly one wait dominates the latch. No other calls, stores, monitor
+    // operations or loop-carried local updates are allowed. Complex loops
+    // keep the ordinary ITER semantics, including in the lightweight pass.
+    private boolean pureWait(Set<Stmt> loop, Stmt body, Stmt tail) {
+        Invoke wait = null;
+        for (var stmt : loop) {
+            // Each pass must return through this single latch. In particular
+            // never reset a retry counter inside a nested cycle.
+            if (stmt != tail && cfg.getSuccsOf(stmt).stream()
+                    .anyMatch(next -> loop.contains(next) && dom.dominates(next, stmt))) return false;
+            if (stmt instanceof Invoke call) {
+                if (wait != null || !call.isVirtual()) return false;
+                String signature = call.getMethodRef().getSubsignature().toString();
+                if (!signature.equals("void wait()") && !signature.equals("void wait(long)")
+                        && !signature.equals("void wait(long,int)")) return false;
+                wait = call;
+            }
+        }
+        if (wait == null || !dom.dominates(body, wait) || !dom.dominates(wait, tail)) return false;
+        var definitions = new HashMap<Var, Stmt>();
+        for (var stmt : loop) {
+            if (stmt == wait || stmt instanceof Goto || stmt instanceof Nop) continue;
+            if (stmt instanceof If) {
+                if (dom.dominates(body, stmt)) return false;
+                continue;
+            }
+            if (!(stmt instanceof LoadField || stmt instanceof LoadArray || stmt instanceof AssignLiteral
+                    || stmt instanceof Copy || stmt instanceof Unary || stmt instanceof Binary
+                    || stmt instanceof Cast) || dom.dominates(wait, stmt)) return false;
+            if (!(stmt.getDef().orElse(null) instanceof Var v) || definitions.put(v, stmt) != null) return false;
+        }
+        for (var stmt : loop) {
+            for (var use : stmt.getUses()) {
+                var def = definitions.get(use);
+                if (def == stmt || def != null && !dom.dominates(def, stmt)) return false;
+            }
+        }
+        return true;
     }
 
     private boolean endsInEarlyReturn(Stmt tail, Set<Stmt> loop) {

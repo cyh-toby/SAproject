@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 @Command(name = "deadlock", mixinStandardHelpOptions = true,
-        description = "Inspect Java bytecode or search for bounded circular waits.")
+        description = "Inspect Java bytecode or find bounded deadlocks and monitor wait blockages.")
 public final class Main {
     public static void main(String[] args) {
         // Keep the lab's normal -cp ... -m ... -a ... interface, including other Tai-e passes.
@@ -49,19 +49,19 @@ public final class Main {
     }
 
     @Command(name = "analyze", mixinStandardHelpOptions = true, showDefaultValues = true,
-            description = "Search for a circular wait and replay the witness.")
+            description = "Search for a circular wait or shared-mode global blockage and replay the witness.")
     void analyze(@Parameters(index = "0", paramLabel = "SOURCE_OR_CLASSES",
                          description = "Single Java source or root directory of compiled classes.") Path classes,
                  @Parameters(index = "1", arity = "0..1", paramLabel = "ENTRY",
                          description = "Entry class or full static signature. Optional for a single source.") String signature,
                  @Option(names = "--shared",
-                         description = "Use full SMT encoding with a sequentially consistent shared Java heap.") boolean shared,
+                         description = "Use SMT to model the SC shared heap and Object.wait/notify/notifyAll.") boolean shared,
                  @Option(names = "--arg-count", defaultValue = "-1", paramLabel = "N",
                          description = "Number of symbolic main(String[]) arguments. -1 for automatic discovery.") int argCount,
                  @Option(names = "--max-call-depth", defaultValue = "4", paramLabel = "N",
                          description = "Nested ordinary calls per thread.") int callDepth,
                  @Option(names = "--max-iterations", defaultValue = "4", paramLabel = "N",
-                         description = "Total loop entries across all threads.") int iterations,
+                         description = "Total ordinary loop entries. In shared mode, pure wait loops deepen separately.") int iterations,
                  @Option(names = "--max-thread-depth", defaultValue = "3", paramLabel = "N",
                          description = "Creation depth, starting at zero.") int threadDepth,
                  @Option(names = "--max-threads", defaultValue = "16", paramLabel = "N",

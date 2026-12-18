@@ -82,6 +82,16 @@ class SharedOptimizationTest {
                         }
                     }
                 }
+                class OppositeIndex {
+                    static final int[] array = new int[2];
+                    public static void main(int i) throws InterruptedException {
+                        array[i & 1] = 1;
+                        if ((i & 1) == 1 && array[0] == 1) {
+                            Object g = new Object();
+                            synchronized (g) { g.wait(); }
+                        }
+                    }
+                }
                 class Certificate {
                     static int flag;
                     static void set() { flag = 11; }
@@ -215,11 +225,18 @@ class SharedOptimizationTest {
     }
 
     @Test
-    void arrayRefinementAlsoAppliesToCoverageGaps() {
+    void arrayRefinementAlsoAppliesToGlobalBlockage() {
         var safe = query("ArrayGap", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(0, 1));
-        assertTrue(safe.shared().refinedReads() > 0);
-        var gap = query("ArrayGap", UNKNOWN, Map.of(0, 0));
-        assertTrue(gap.reason().contains("wait"), gap.reason());
+        // Fixed distinct indices can be ruled out before allocating a clock.
+        assertEquals(0, safe.shared().candidates());
+        var symbolic = query("ArrayGap", GLOBAL_BLOCKED, Map.of());
+        assertTrue(symbolic.shared().refinedReads() > 0);
+        assertEquals(0, symbolic.witness().inputs().get(0) & 1);
+        var disjoint = query("OppositeIndex", NO_DEADLOCK_WITHIN_BOUNDS, Map.of());
+        assertTrue(disjoint.shared().refinedReads() > 0);
+        var blocked = query("ArrayGap", GLOBAL_BLOCKED, Map.of(0, 0));
+        assertEquals(REACQUIRE, blocked.witness().blocked().get(0).kind());
+        assertTrue(blocked.witness().wakeups().isEmpty());
     }
 
     @Test

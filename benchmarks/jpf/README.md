@@ -27,6 +27,10 @@
 
 [共享堆基准](../heap/README.md)的 16 个标准入口各测试两组具体输入。[32 次对照](heap.tsv)全部一致，8 次有环、24 次无环。JPF 共报告 613 个新状态。所有有环输入都是共享版符号查询得到的触发值。JPF 检查这批给定输入的线程交错，不能由 32 次检查推出整个整数域的完备性。
 
+## 等待与通知
+
+[16 个等待与通知程序](../wait/README.md)各测两个具体参数，[32/32 次结果](wait.tsv)都与预期相符。JPF 给出 8 次死锁和 24 次正常完成。在这批程序上，8 次死锁分别对应共享版 5 次 `GLOBAL_BLOCKED` 和 3 次 `DEADLOCK`。脚本分别校验两种标签，只有在与 JPF 对照时合并。对一般程序，JPF 的全局停顿和分析器的局部锁环可以不同。
+
 ## 如何运行
 
 在仓库根目录执行下列命令。实测环境为 Windows x64、Temurin 17.0.20.1+1、Python 3 和 Git。请将同一套较新的 JDK 17 的 `java` 和 `javac` 放在 PATH 前面。JPF 使用 JDK 内部接口，在本机旧版 JDK 17.0.4.1 上因缺少 `JavaSecurityPropertiesAccess` 无法编译。
@@ -44,9 +48,10 @@ python -B benchmarks/jpf/compare.py --jpf build/jpf-java17
 ```powershell
 python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --shared-demos
 python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --heap
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --wait
 ```
 
-第二条命令读取 [heap/fixed.tsv](../heap/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-heap/`。
+第二条命令读取 [heap/fixed.tsv](../heap/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-heap/`。第三条读取 [wait/fixed.tsv](../wait/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-wait/`。
 
 ## 判定方法和边界
 

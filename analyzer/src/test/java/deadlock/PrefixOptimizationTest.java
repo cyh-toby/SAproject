@@ -62,7 +62,7 @@ class PrefixOptimizationTest {
                             Work.pair(a, b);
                             Work.local();
                             synchronized (a) {
-                                try { a.wait(); } catch (InterruptedException ignored) {}
+                                try { a.wait(1L); } catch (InterruptedException ignored) {}
                             }
                         }).start();
                         new Thread(() -> { Work.pair(a, b); Work.local(); }).start();

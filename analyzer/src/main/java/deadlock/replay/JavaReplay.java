@@ -25,16 +25,23 @@ public final class JavaReplay {
         int depth = -1; // unstarted
         int pc;
         boolean ended;
+        Step pendingWait; // retained until the monitor has been reacquired
+        boolean notified;
+
+        boolean alive() { return depth >= 0 && !ended; }
+        boolean inWaitSet() { return pendingWait != null && !notified; }
     }
 
     private final List<ThreadState> threads = new ArrayList<>();
     private final Map<Integer, Step> owners = new HashMap<>();
+    private final Map<Integer, Integer> wakeups;
     private final Bounds bounds;
     private int started = 1;
     private int iterations;
 
-    private JavaReplay(EventGraph graph, Bounds bounds) {
+    private JavaReplay(EventGraph graph, Bounds bounds, Map<Integer, Integer> wakeups) {
         this.bounds = bounds;
+        this.wakeups = new HashMap<>(wakeups);
         if (graph.threadCount() < 1) throw new IllegalArgumentException("Missing main thread");
         for (int i = 0; i < graph.threadCount(); i++) threads.add(new ThreadState());
         threads.get(0).depth = 0;
@@ -50,8 +57,14 @@ public final class JavaReplay {
         if (candidate.inputs().size() != graph.inputs().size()) {
             throw new IllegalArgumentException("Wrong number of entry arguments");
         }
-        var replay = new JavaReplay(graph, bounds);
+        var replay = new JavaReplay(graph, bounds, candidate.wakeups());
         for (var step : candidate.prefix()) replay.complete(step);
+        if (!replay.wakeups.isEmpty()) throw new IllegalArgumentException("Unmatched wakeups " + replay.wakeups);
+        if (!candidate.blocked().isEmpty()) {
+            if (!candidate.cycle().isEmpty()) throw new IllegalArgumentException("Mixed blockage and cycle");
+            replay.checkGlobal(candidate.blocked());
+            return List.of();
+        }
         return replay.checkRing(candidate.cycle());
     }
 
@@ -62,13 +75,18 @@ public final class JavaReplay {
 
     private ThreadState verifyNext(Step step) {
         var t = thread(step.tid());
-        if (t.depth < 0 || t.ended || t.pc >= t.trace.size()) {
+        if (!t.alive() || t.pc >= t.trace.size()) {
             throw new IllegalArgumentException("Thread cannot perform " + step);
         }
         Event expected = t.trace.get(t.pc);
-        if (step.kind() != expected.kind() || !expected.site().equals(step.site())
+        if ((step.eventId() >= 0 && step.eventId() != expected.id())
+                || step.kind() != expected.kind() || !expected.site().equals(step.site())
                 || step.arg() != expected.arg().value()) {
             throw new IllegalArgumentException("Expected " + expected + ", received " + step);
+        }
+        if ((step.kind() == Event.Kind.REACQUIRE) != (t.pendingWait != null)
+                || t.pendingWait != null && step.arg() != t.pendingWait.arg()) {
+            throw new IllegalArgumentException("Unpaired monitor reacquisition at " + step);
         }
         if (step.site().calls().size() > bounds.maxCallDepth()) {
             throw new IllegalArgumentException("Call depth exceeded at " + step);
@@ -91,18 +109,20 @@ public final class JavaReplay {
             case JOIN -> {
                 if (!thread(arg).ended) throw new IllegalArgumentException("Premature join at " + step);
             }
-            case REQUIRE -> {
+            case REQUIRE, REACQUIRE -> {
+                if (t.inWaitSet()) throw new IllegalArgumentException("Reacquiring before notification at " + step);
                 if (owners.putIfAbsent(arg, step) != null) {
                     throw new IllegalArgumentException("Lock unavailable at " + step);
                 }
+                t.pendingWait = null;
+                t.notified = false;
             }
-            case RELEASE -> {
-                var held = owners.get(arg);
-                if (held == null || held.tid() != step.tid()) {
-                    throw new IllegalArgumentException("Release by non-owner at " + step);
-                }
+            case RELEASE, WAIT -> {
+                requireOwnership(step);
                 owners.remove(arg);
+                if (step.kind() == Event.Kind.WAIT) t.pendingWait = step;
             }
+            case NOTIFY, NOTIFY_ALL -> signal(step);
             case ITER -> {
                 if (++iterations > bounds.maxIterations()) {
                     throw new IllegalArgumentException("Global loop budget exceeded at " + step);
@@ -114,28 +134,76 @@ public final class JavaReplay {
         t.pc++;
     }
 
+    private void requireOwnership(Step step) {
+        var held = owners.get(step.arg());
+        if (held == null || held.tid() != step.tid()) {
+            throw new IllegalArgumentException("Operation by non-owner at " + step);
+        }
+        if (step.kind() != Event.Kind.RELEASE && (step.arg() <= 0 || step.eventId() < 0)) {
+            throw new IllegalArgumentException("Invalid monitor or event id at " + step);
+        }
+    }
+
+    private void signal(Step step) {
+        requireOwnership(step);
+        int eligible = 0;
+        int selected = 0;
+        for (var thread : threads) {
+            if (!thread.inWaitSet() || thread.pendingWait.arg() != step.arg()) continue;
+            eligible++;
+            // Consume the proposed match only at the actual notification.
+            // Any invented, early or cross-monitor pair remains unconsumed.
+            if (wakeups.remove(thread.pendingWait.eventId(), step.eventId())) {
+                thread.notified = true;
+                selected++;
+            }
+        }
+        int required = step.kind() == Event.Kind.NOTIFY ? Math.min(1, eligible) : eligible;
+        if (selected != required) throw new IllegalArgumentException("Invalid notification at " + step);
+    }
+
+    /** Null denotes a thread still in the wait set, with no unique blocker. */
+    private Wait blockedBy(Step pending) {
+        var t = verifyNext(pending);
+        if (t.inWaitSet()) return null;
+        if (pending.kind() == Event.Kind.JOIN && thread(pending.arg()).alive()) {
+            return new Wait(pending, pending.arg(), null);
+        }
+        if (pending.kind().acquires()) {
+            var held = owners.get(pending.arg());
+            if (held != null && held.tid() != pending.tid()) return new Wait(pending, held.tid(), held);
+        }
+        throw new IllegalArgumentException("No blocking operation at " + pending);
+    }
+
+    private void checkGlobal(List<Step> frontier) {
+        var members = new HashSet<Integer>();
+        boolean waiting = false;
+        for (var step : frontier) {
+            if (!members.add(step.tid())) throw new IllegalArgumentException("Repeated frontier " + step);
+            if (blockedBy(step) == null) waiting = true;
+        }
+        if (!waiting) throw new IllegalArgumentException("No thread awaiting notification");
+        for (int tid = 0; tid < threads.size(); tid++) {
+            if (thread(tid).alive() && !members.contains(tid)) {
+                throw new IllegalArgumentException("Missing live thread T" + tid);
+            }
+        }
+    }
+
     private List<Wait> checkRing(List<Step> ring) {
         if (ring.isEmpty()) throw new IllegalArgumentException("Empty wait cycle");
         var members = new HashSet<Integer>();
         var waits = new ArrayList<Wait>();
         for (int i = 0; i < ring.size(); i++) {
             var pending = ring.get(i);
-            verifyNext(pending);
             if (!members.add(pending.tid())) throw new IllegalArgumentException("Repeated member " + pending);
             int successor = ring.get((i + 1) % ring.size()).tid();
-            // Each successor is itself checked as a live, blocked thread in this loop.
-            if (pending.kind() == Event.Kind.JOIN && pending.arg() == successor) {
-                waits.add(new Wait(pending, successor, null));
-            } else if (pending.kind() == Event.Kind.REQUIRE) {
-                var held = owners.get(pending.arg());
-                // Java monitors and ReentrantLock cannot block their current owner.
-                if (held == null || held.tid() != successor || successor == pending.tid()) {
-                    throw new IllegalArgumentException("Invalid lock wait at " + pending);
-                }
-                waits.add(new Wait(pending, successor, held));
-            } else {
+            var wait = blockedBy(pending);
+            if (wait == null || wait.owner() != successor) {
                 throw new IllegalArgumentException("No wait on T" + successor + " at " + pending);
             }
+            waits.add(wait);
         }
         return List.copyOf(waits);
     }

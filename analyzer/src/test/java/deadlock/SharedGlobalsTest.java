@@ -312,7 +312,7 @@ class SharedGlobalsTest {
                         producer.join();
                         if (signal) {
                             Object gate = new Object();
-                            synchronized (gate) { gate.wait(); }
+                            synchronized (gate) { gate.wait(1L); }
                         }
                         if (x == 17) Thread.currentThread().join();
                     }

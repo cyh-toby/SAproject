@@ -354,6 +354,11 @@ class JavaExpansion {
             return heap.allocate(instance.getType(), tid);
         }
 
+        // Only the shared frontend has a wait set and notification clocks.
+        boolean monitorCall(Ref receiver, String signature, List<Object> args) {
+            return false;
+        }
+
         Object invoke(JavaFrame frame, Invoke invoke) {
             var exp = invoke.getInvokeExp();
             var args = exp.getArgs().stream().map(frame::value).toList();
@@ -386,6 +391,7 @@ class JavaExpansion {
                 throw unsupported("parseInt needs a decimal command-line argument");
             }
             if (owner.equals(OBJECT) && signature.equals("void <init>()")) return null;
+            if (owner.equals(OBJECT) && monitorCall(receiver, signature, args)) return null;
             if (owner.equals(THREAD)) {
                 switch (signature) {
                     case "void <init>()" -> {}

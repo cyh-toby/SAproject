@@ -18,6 +18,13 @@ final class ExpansionChecks implements Program.ExpansionCheck {
     private final ShutdownNotifier shutdown;
     private int queries;
     long solverNanos;
+    private int waitDepth = 1;
+
+    @Override public int waitDepth() { return waitDepth; }
+
+    void deepenWaits() {
+        waitDepth = Math.multiplyExact(waitDepth, 2);
+    }
 
     ExpansionChecks(JavaInts ints, int arity, ProverEnvironment prover, ShutdownNotifier shutdown) {
         this.ints = ints;

@@ -2,6 +2,7 @@ package deadlock.report;
 
 import deadlock.Analyzer.Result;
 import deadlock.model.Bounds;
+import deadlock.model.Candidate;
 import deadlock.model.Candidate.Step;
 import deadlock.model.Event;
 import deadlock.model.EventGraph;
@@ -9,6 +10,7 @@ import deadlock.model.Expr;
 
 import java.io.PrintStream;
 import java.util.ArrayDeque;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -35,6 +37,10 @@ public final class Report {
                         graph.inputs().size(), stats.readSlots());
                 out.printf("Guarded merges=%d  sliced accesses=%d  candidate writes=%d  refined array reads=%d%n",
                         stats.merges(), stats.removed(), stats.candidates(), stats.refinedReads());
+                if (graph.events().stream().anyMatch(e -> e.kind() == Event.Kind.WAIT || e.kind().signals())) {
+                    out.printf("Monitor waits: no interrupts, timeouts or spurious wakeups. Pure wait-loop depth=%d%n",
+                            stats.waitDepth());
+                }
             } else out.printf("Java symbolic paths checked=%d  inputs=%d%n", result.javaPaths(), graph.inputs().size());
             if (entry.endsWith(" main(java.lang.String[])>")) {
                 out.println(lengthIndex >= 0 ? "Symbolic args.length and decimal int arguments"
@@ -67,8 +73,15 @@ public final class Report {
             }
             int sequence = -witness.prefix().size();
             var values = new IdentityHashMap<Expr, Integer>();
+            var recipients = recipients(witness);
             for (Step step : witness.prefix()) {
                 String description = operation(step, graph.javaThreads());
+                if (step.kind() == Event.Kind.WAIT) description += " e" + step.eventId();
+                if (step.kind().signals()) {
+                    var selected = recipients.get(step.eventId());
+                    description += " e" + step.eventId() + (selected == null
+                            ? " -> no waiters (lost notification)" : " -> woke " + selected);
+                }
                 if (result.shared() != null && (step.kind() == Event.Kind.READ || step.kind() == Event.Kind.WRITE)) {
                     var access = result.shared().accesses().get(step.eventId());
                     String value = access.reference() ? (step.arg() == 0 ? "null" : "object #" + step.arg())
@@ -85,17 +98,8 @@ public final class Report {
                 }
                 out.printf("%4d  T%d  %s  %s%n", sequence++, step.tid(), description, step.site());
             }
-            var cycle = new StringBuilder("Cycle: T" + witness.cycle().get(0).tid());
-            for (var wait : result.waits()) {
-                Step request = wait.request();
-                String label = wait.acquisition() == null ? "join" : "lock " + request.arg();
-                if (graph.javaThreads() && wait.acquisition() != null) label = resource(request);
-                cycle.append(" --").append(label).append("--> T").append(wait.owner());
-                out.printf("   H  T%d  %s  %s  -> T%d%s%n", request.tid(), operation(request, graph.javaThreads()),
-                        request.site(), wait.owner(), wait.acquisition() == null ? ""
-                                : " acquired at " + wait.acquisition().site());
-            }
-            out.println(cycle);
+            if (witness.blocked().isEmpty()) printCycle(out, result);
+            else printGlobal(out, witness);
         }
         long iterations = events.stream().filter(e -> e.kind() == Event.Kind.ITER).count();
         if (iterations > bounds.maxIterations()) {
@@ -103,10 +107,62 @@ public final class Report {
                     bounds.maxIterations(), iterations);
         }
         for (Event e : events) {
-            if (e.kind() == Event.Kind.CUT) {
+            if (e.kind() == Event.Kind.CUT && !Event.WAIT_DEPTH.equals(e.reason())) {
                 out.printf("Potential CUT T%d  %s  %s  guard=%s%n", e.tid(), e.site(),
                         e.reason(), formatGuard(e.guard(), 4, graph.inputs().size()));
             }
+        }
+    }
+
+    private static Map<Integer, StringJoiner> recipients(Candidate witness) {
+        if (witness.wakeups().isEmpty()) return Map.of();
+        var recipients = new HashMap<Integer, StringJoiner>();
+        for (var step : witness.prefix()) {
+            if (step.kind() != Event.Kind.WAIT) continue;
+            var signal = witness.wakeups().get(step.eventId());
+            if (signal != null) recipients.computeIfAbsent(signal, k -> new StringJoiner(", "))
+                    .add("T" + step.tid() + " (wait e" + step.eventId() + ")");
+        }
+        return recipients;
+    }
+
+    private static void printCycle(PrintStream out, Result result) {
+        var cycle = new StringBuilder("Cycle: T" + result.witness().cycle().get(0).tid());
+        boolean javaThreads = result.graph().javaThreads();
+        for (var wait : result.waits()) {
+            Step request = wait.request();
+            String label = wait.acquisition() == null ? "join" : "lock " + request.arg();
+            if (javaThreads && wait.acquisition() != null) label = resource(request);
+            cycle.append(" --").append(label).append("--> T").append(wait.owner());
+            out.printf("   H  T%d  %s  %s  -> T%d%s%n", request.tid(), operation(request, javaThreads),
+                    request.site(), wait.owner(), wait.acquisition() == null ? ""
+                            : " acquired at " + wait.acquisition().site());
+        }
+        out.println(cycle);
+    }
+
+    private static void printGlobal(PrintStream out, Candidate witness) {
+        var owners = new HashMap<Integer, Integer>();
+        var lastWait = new HashMap<Integer, Integer>();
+        for (var step : witness.prefix()) {
+            if (step.kind().acquires()) owners.put(step.arg(), step.tid());
+            if (step.kind().releases()) owners.remove(step.arg());
+            if (step.kind() == Event.Kind.WAIT) lastWait.put(step.tid(), step.eventId());
+        }
+        out.printf("Global blockage: all %d live threads blocked%n", witness.blocked().size());
+        for (var step : witness.blocked()) {
+            String reason;
+            if (step.kind() == Event.Kind.JOIN) {
+                reason = "awaiting exit of T" + step.arg();
+            } else if (step.kind() == Event.Kind.REACQUIRE) {
+                var wait = lastWait.get(step.tid());
+                var signal = witness.wakeups().get(wait);
+                reason = signal == null ? "wait e" + wait + " still awaiting notification"
+                        : "notified by e" + signal + ", monitor held by T" + owners.get(step.arg());
+            } else {
+                reason = "held by T" + owners.get(step.arg());
+            }
+            out.printf("   H  T%d  %s  %s  -> %s%n", step.tid(), operation(step, true), step.site(), reason);
         }
     }
 
@@ -118,7 +174,8 @@ public final class Report {
         return switch (step.kind()) {
             case CREATE, JOIN -> javaThreads && step.arg() == -1 ? "JOIN(unstarted)"
                     : step.kind() + "(T" + step.arg() + ")";
-            case REQUIRE, RELEASE -> step.kind() + "(" + (javaThreads ? resource(step) : step.arg()) + ")";
+            case REQUIRE, RELEASE, WAIT, REACQUIRE, NOTIFY, NOTIFY_ALL ->
+                    step.kind() + "(" + (javaThreads ? resource(step) : step.arg()) + ")";
             default -> step.kind().name();
         };
     }

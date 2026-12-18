@@ -1,5 +1,7 @@
 # 原生 Java 死锁基准
 
+[等待与通知专项](wait/README.md)用共享版检查 16 个原生 Java 程序，包括通知丢失、单播选错等待者、广播、醒后复查、重入和重新取锁成环。另有 [JPF 对照](jpf/wait.tsv)与[外部程序实测](wait/EXTERNAL.md)。
+
 [共享堆专项](heap/README.md)覆盖 16 个标准 Java 入口，检查实例字段、非静态数组、引用替换和动态分派。[全局共享变量专项](shared/README.md)包括手写正反例、标量读写的调度穷举、全局数组下标与别名的 JVM 对照，以及对原生 Java 基准的完整回归。两组都使用 `-a deadlock-shared` 或 `analyze --shared`。下文默认运行轻量版。
 
 日常基准直接编译普通 JDK 17 程序，使用 `Thread`、`synchronized`、`ReentrantLock` 和 `join`。入口可以是标准 `main(String[] args)`，也可以是课程式标量入口 `main(int x, int y)`。分析器求出一组输入和一段能形成循环等待的调度，然后以具体输入重新解释程序并重放事件。

@@ -41,6 +41,9 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
 
     @FunctionalInterface
     public interface ExpansionCheck extends Runnable {
+        /** Internal depth per dynamic pure wait loop, grown by the shared solver. */
+        default int waitDepth() { return 1; }
+
         /** False only when the entry restrictions rule out this branch. */
         default boolean possible(Expr guard) { return true; }
     }

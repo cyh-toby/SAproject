@@ -1,6 +1,6 @@
 # SAproject · Java 有界死锁分析
 
-这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。给定普通 Java 源码或类文件，SMT 搜索**一组入口参数和一段线程调度**，使至少一组线程形成循环等待。目标程序不需要引入项目的类或标记函数，分析时不会启动目标程序。
+这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。给定普通 Java 源码或类文件，SMT 搜索**一组入口参数和一段线程调度**，使至少一组线程形成循环等待。共享版还搜索由等待通知引起的全局阻塞。目标程序不需要引入项目的类或标记函数，分析时不会启动目标程序。
 
 | Java 分析 | Tai-e | 单文件命令 | 适用场景 |
 |---|---|---|---|
@@ -75,6 +75,18 @@ java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-d
 - 当一个引用可能读到多个对象时，按候选身份分别展开，SMT 联合决定读取来源与实际调用。支持受保护的引用替换、引用比较、`instanceof` 和可解析的虚方法与接口调用。候选过多、无法建模的库调用、可达空引用解引用等仍可能产生 `UNKNOWN`。不覆盖可变的 `long/float/double` 共享状态、反射或任意 JDK 内部堆。
 - 在一个求解器会话中合并相容分支，切掉与同步、截断及循环计数无关的读写，联合求解剩余事件。重放时从初始状态逐次计算读值，逐步检查线程、锁和等待环。内部读值不会被当成命令行参数。共享版没有轻量版的 1024 条输入路径限制，仍受展开资源、用户界限和超时限制。
 
+### 共享版的等待与通知
+
+```powershell
+.\gradlew.bat run --args="-cp benchmarks/wait -m MesaRetry -a deadlock-shared=arg-count:1 --output build/mesa.txt"
+```
+
+[MesaRetry](benchmarks/wait/MesaRetry.java) 的触发输入是 `73`。通知者写入资源数量 1，执行 `notify()`，又在离开临界区前将数量减到 0。等待者重新取得锁后读到 0，再次等待。通知者已退出，因此报告 `GLOBAL_BLOCKED`。换成 [MesaRestored](benchmarks/wait/MesaRestored.java)，资源会得到补充。
+
+- 支持持有同一对象监视器时调用 `wait()`、`wait(0L)`、`wait(0L, 0)`、`notify()`、`notifyAll()`。等待时放开这把锁的全部重入层，保留外层其他锁。收到通知后还得重新竞争监视器。报告会列出通知选择了哪些等待事件。
+- 假定没有中断和虚假唤醒。正超时等待、未持锁调用和 `java.util.concurrent.locks.Condition` 等尚未建模，可达时可能导致 `UNKNOWN`。轻量版保留原有行为。
+- 共享版识别出的纯条件等待循环单独自适应展开，直到找到见证或排除更深重试。带写入或其他业务操作的循环继续消耗普通迭代预算。见[论文调研和编码设计](benchmarks/wait/DESIGN.md)、[16 组程序](benchmarks/wait/README.md)与[外部实测](benchmarks/wait/EXTERNAL.md)。
+
 ### 轻量版支持范围
 
 轻量版跟踪字段和数组的读值来源。只写共享数据、将读值用于普通计算或记录统计量，通常可以继续分析。例如在 `synchronized` 转账方法内先做 `balance -= amount` 再调用对方的同步方法，只要余额没有影响控制流或加锁，仍能找到反向转账造成的等待环。赋值右侧的调用、加锁和异常检查仍会执行。
@@ -99,6 +111,8 @@ $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
 & $cli analyze analyzer/src/test/pku/ReentrantPair.java
 & $cli analyze benchmarks/shared/FlagOrder.java --shared --input 0=73
 & $cli analyze benchmarks/shared/ArrayOverwrite.java --shared
+& $cli analyze benchmarks/wait/MesaRetry.java --shared
+& $cli analyze benchmarks/wait/ReacquireCycle.java --shared
 javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 & $cli analyze build/classes LockOrder
 ```
@@ -113,7 +127,7 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 | `--input` | 所有入口参数均为符号值 | 按下标固定部分输入，例如 `--input 0=1,1=-2`。下标从 0 开始，布尔值用 0 或 1 |
 | `--arg-count` | -1 | 自动推断标准主方法的参数个数，显式指定时取 0 到 256 |
 | `--max-call-depth` | 4 | 每个线程的根帧为 0，普通调用返回后恢复深度 |
-| `--max-iterations` | 4 | 所有线程和调用在已完成前缀中进入循环体的总次数 |
+| `--max-iterations` | 4 | 所有线程和调用在已完成前缀中进入普通循环体的总次数。共享版识别出的纯等待循环独立计数 |
 | `--max-thread-depth` | 3 | 主线程深度为 0 |
 | `--max-threads` | 16 | 含主线程在内的线程数，可调至 32。共享版按同一前缀内实际启动的线程计数 |
 | `--timeout-ms` | 30000 | 每次求解器会话的毫秒限时，0 关闭。普通 Java 的一次会话覆盖各路径的展开及求解 |
@@ -121,7 +135,8 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 ### 结果解释
 
 - **`DEADLOCK`**　存在通过重放验证的事件前缀和等待环。仅需一组可行调度。
-- **`NO_DEADLOCK_WITHIN_BOUNDS`**　在给定输入约束、展开界限和支持的语义内查完且无环。不能据此推断无界安全。
+- **`GLOBAL_BLOCKED`**　共享版发现所有尚存线程都已阻塞，且至少一个仍在等待通知。报告给出通过重放的全部阻塞位置，可能没有等待环。
+- **`NO_DEADLOCK_WITHIN_BOUNDS`**　在给定输入约束、展开界限和支持的语义内查完，未发现所查的环或全局阻塞。不能据此推断无界安全、无饥饿或所有等待都会返回。
 - **`UNKNOWN`**　没有可重放的见证，且仍有可达的未支持行为、潜在线程生成缺口、无效释放或句柄、超时等问题。原因见 `Reason`。
 
 `Potential CUT` 列出静态展开的截断位置和路径条件。它可能位于未选中的分支。超出调用、循环或线程深度的边不能继续执行；生成名额造成的可达遗漏会影响否定结论。
@@ -156,7 +171,8 @@ python -B benchmarks/summarize.py --loops raw
 | [LightMemory](analyzer/src/main/java/deadlock/frontend/taie/LightMemory.java) | 轻量版启动快照、读值依赖与跨线程写入检查 |
 | [SharedExpansion](analyzer/src/main/java/deadlock/frontend/taie/SharedExpansion.java) 和 [SharedGraph](analyzer/src/main/java/deadlock/model/SharedGraph.java) | 按线程展开带条件的 Java 事件、合并分支、跨线程切片 |
 | [SharedMemory](analyzer/src/main/java/deadlock/smt/SharedMemory.java) 和 [SharedReplay](analyzer/src/main/java/deadlock/replay/SharedReplay.java) | 编码最近写入与数组别名，独立重建共享内存与读值来源 |
-| [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行与分析流程，判定三种结果 |
+| [WaitSetEncoding](analyzer/src/main/java/deadlock/smt/WaitSetEncoding.java) 和 [PrefixEncoding](analyzer/src/main/java/deadlock/smt/PrefixEncoding.java) | 等待集、通知选择、锁区间、局部环和全局阻塞 |
+| [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行、分析流程与结果分类 |
 | [frontend.taie](analyzer/src/main/java/deadlock/frontend/taie/) | 构建 World、提取正常 CFG、识别原语与循环体入口，转换为独立指令 |
 | [DeadlockWorldBuilder](analyzer/src/main/java/pascal/taie/frontend/java/DeadlockWorldBuilder.java) | 独立命令分析编译目录时按需读取当前 JDK 的类信息，课程式 `-a` 入口沿用 Tai-e 的完整 World |
 | [model](analyzer/src/main/java/deadlock/model/) | 程序、符号表达式、事件、线程实例、界限和候选见证 |

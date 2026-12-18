@@ -113,6 +113,10 @@ final class SharedMemory {
                 if (w.event.tid() == r.event.tid()
                         && (w.event.id() > r.event.id() || w.event.id() < shadow)) continue;
                 if (startsAfter(w.event, r.event)) continue;
+                // Known different constant subscripts cannot be a source even
+                // in a large smashed array. Eliminate these before refinement.
+                if (w.index != null && r.index != null && w.index.op() == Expr.Op.CONST
+                        && r.index.op() == Expr.Op.CONST && w.index.value() != r.index.value()) continue;
                 sources.add(w);
                 summarized |= !sameIndex(w.index, r.index);
             }
