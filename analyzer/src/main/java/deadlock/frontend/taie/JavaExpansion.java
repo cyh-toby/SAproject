@@ -16,10 +16,12 @@ import pascal.taie.ir.exp.NewArray;
 import pascal.taie.ir.exp.NewInstance;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.LoadArray;
 import pascal.taie.ir.stmt.LoadField;
 import pascal.taie.ir.stmt.Monitor;
 import pascal.taie.ir.stmt.New;
 import pascal.taie.ir.stmt.Return;
+import pascal.taie.ir.stmt.StoreArray;
 import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
@@ -51,6 +53,7 @@ class JavaExpansion {
     final Map<String, JMethod> methods;
     final Bounds bounds;
     private final JavaDecisions path;
+    private LightMemory memory;
     final JavaHeap heap = new JavaHeap();
     final Map<String, JavaFrame.Code> code = new HashMap<>();
     final Set<String> initialized = new HashSet<>();
@@ -103,15 +106,22 @@ class JavaExpansion {
     }
 
     Program.JavaPath build(JMethod method, JavaParameters parameters, Map<Integer, Integer> fixed) {
+        memory = new LightMemory(path, events);
         var args = parameters.arguments(heap, method, fixed);
         var main = heap.allocate(World.get().getTypeSystem().getClassType(THREAD), 0);
         tasks.add(new Task(null, main, new Target(method, null, args)));
-        for (int i = 0; i < tasks.size(); i++) tasks.get(i).expand();
+        for (int i = 0; i < tasks.size(); i++) {
+            memory.enter(tasks.get(i));
+            tasks.get(i).expand();
+        }
         var descriptions = tasks.stream().map(t -> new EventGraph.ThreadInstance(t.tid, t.parent,
                 t.target == null ? "<java.lang.Thread: void run()>" : t.target.method().getSignature(),
                 List.of())).toList();
-        var graph = new EventGraph(parameters.inputs(), events, tasks.size(), descriptions, true);
-        return new Program.JavaPath(graph, path.guard());
+        var traces = memory.validate();
+        var graph = new EventGraph(parameters.inputs(), traces.validated(), tasks.size(), descriptions, true);
+        var prefix = traces.beforeWrites() == null ? null
+                : new EventGraph(parameters.inputs(), traces.beforeWrites(), tasks.size(), descriptions, true);
+        return new Program.JavaPath(graph, path.guard(), prefix);
     }
 
     private static boolean isThread(Ref object) {
@@ -174,6 +184,7 @@ class JavaExpansion {
         }
 
         void emit(Event.Kind kind, int arg) {
+            if (kind == JOIN) memory.join(arg);
             events.add(new Event(events.size(), tid, kind, site, Expr.ONE, Expr.constant(arg), false, ""));
         }
 
@@ -276,15 +287,26 @@ class JavaExpansion {
                         frame.locals.put(load.getLValue(), heap.stream(field.getName()));
                     } else {
                         var obj = base(frame, access);
-                        frame.locals.put(load.getLValue(), obj.read(field.getSignature(), field.getType()));
+                        frame.locals.put(load.getLValue(), memory.read(obj, field.getSignature(), null, field.getType()));
                     }
                 } else if (stmt instanceof StoreField store) {
                     var access = store.getFieldAccess();
-                    if (!(access instanceof InstanceFieldAccess) && tasks.size() > 1) {
-                        throw unsupported("write to shared static field " + access.getFieldRef());
-                    }
                     var obj = base(frame, access);
-                    obj.write(tid, access.getFieldRef().resolve().getSignature(), frame.value(store.getRValue()));
+                    memory.write(obj, access.getFieldRef().resolve().getSignature(), null, frame.value(store.getRValue()));
+                } else if (stmt instanceof LoadArray load) {
+                    var access = load.getArrayAccess();
+                    var array = ref(frame.value(access.getBase()));
+                    var index = integer(frame.value(access.getIndex()));
+                    array.checkIndex(index, path);
+                    var type = ((ArrayType) array.type).elementType();
+                    frame.locals.put(load.getLValue(), memory.read(array, null, index, type));
+                } else if (stmt instanceof StoreArray store) {
+                    var access = store.getArrayAccess();
+                    var array = ref(frame.value(access.getBase()));
+                    var index = integer(frame.value(access.getIndex()));
+                    array.checkIndex(index, path);
+                    var type = ((ArrayType) array.type).elementType();
+                    memory.write(array, null, index, frame.convert(type, store.getRValue()));
                 } else if (stmt instanceof Invoke call) {
                     var old = site;
                     var result = invoke(frame, call);
@@ -294,7 +316,7 @@ class JavaExpansion {
                         frame.locals.put(call.getResult(), result);
                     }
                 } else {
-                    frame.local(heap, tid);
+                    frame.local(heap);
                 }
                 frame.advance();
             }
@@ -370,12 +392,13 @@ class JavaExpansion {
                     case "void <init>(java.lang.String)" -> ref(args.get(0));
                     case "void <init>(java.lang.Runnable)", "void <init>(java.lang.Runnable,java.lang.String)" -> {
                         if (args.size() == 2) ref(args.get(1));
-                        bind(receiver, args.get(0) == Null.VALUE ? null : ref(args.get(0)));
+                        var work = LightMemory.use(args.get(0));
+                        bind(receiver, work == Null.VALUE ? null : ref(work));
                     }
                     case "java.lang.Thread currentThread()" -> { return thread; }
                     case "void start()" -> start(receiver);
                     case "void join()", "void join(long)" -> {
-                        if (!args.isEmpty() && !args.get(0).equals(0L)) throw unsupported("timed join");
+                        if (!args.isEmpty() && !LightMemory.use(args.get(0)).equals(0L)) throw unsupported("timed join");
                         join(receiver);
                     }
                     case "void run()" -> {
@@ -388,7 +411,7 @@ class JavaExpansion {
                         }
                     }
                     case "void sleep(long)" -> {
-                        if (!(args.get(0) instanceof Long ms) || ms < 0) throw unsupported("invalid sleep");
+                        if (!(LightMemory.use(args.get(0)) instanceof Long ms) || ms < 0) throw unsupported("invalid sleep");
                     }
                     case "void yield()" -> {}
                     default -> throw unsupported("Thread API " + signature);
@@ -412,7 +435,9 @@ class JavaExpansion {
             // monitor is allowed. Evaluate callbacks before discarding text.
             if (owner.equals("java.io.PrintStream") && (method.getName().equals("println")
                     || method.getName().equals("print"))) {
-                for (var arg : args) format(arg);
+                if (!signature.equals("void println(java.lang.String)") && !signature.equals("void print(java.lang.String)")) {
+                    for (var arg : args) format(arg);
+                }
                 return null;
             }
             if (method.getSignature().equals("<java.lang.String: java.lang.String valueOf(java.lang.Object)>")) {
@@ -422,6 +447,8 @@ class JavaExpansion {
         }
 
         private Object format(Object value) {
+            if (LightMemory.raw(value) instanceof Expr || LightMemory.raw(value) instanceof Long) return value;
+            value = LightMemory.use(value);
             if (value == Null.VALUE) return heap.literal(pascal.taie.ir.exp.StringLiteral.get("null"));
             if (!(value instanceof Ref r) || r.type.getName().equals("java.lang.String")) return value;
             if (!(r.type instanceof ClassType type)) throw unsupported("conversion to string of " + r.type);
@@ -500,7 +527,7 @@ class JavaExpansion {
             if (depth >= bounds.maxThreadDepth()) truncate("MAX_THREAD_DEPTH");
             if (tasks.size() >= bounds.maxThreads()) throw unsupported("MAX_THREADS");
             var task = new Task(this, child, worker(child));
-            heap.publish(child);
+            memory.start(task.tid);
             handles.put(child, task.tid);
             tasks.add(task);
             emit(CREATE, task.tid);

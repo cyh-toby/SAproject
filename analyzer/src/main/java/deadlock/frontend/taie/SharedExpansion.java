@@ -415,7 +415,7 @@ final class SharedExpansion extends JavaExpansion {
                         }
                         return;
                     }
-                } else frame.local(heap, tid);
+                } else frame.local(heap);
                 frame.advance();
                 enqueue(frame, guard);
             }
@@ -451,7 +451,7 @@ final class SharedExpansion extends JavaExpansion {
                     } else {
                         var cell = new SharedHeap.Field(owner, key);
                         result = memory.fields.get(cell);
-                        if (result == null) result = owner.read(key, field.getType());
+                        if (result == null) result = defaultValue(field.getType());
                     }
                 }
                 frame.locals.put(read.getLValue(), result);

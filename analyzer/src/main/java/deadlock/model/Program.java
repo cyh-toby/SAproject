@@ -32,7 +32,12 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
         }
     }
 
-    public record JavaPath(EventGraph graph, Expr guard) {}
+    /** The optional prefix before conflicting stores is for finding witnesses only. */
+    public record JavaPath(EventGraph graph, Expr guard, EventGraph beforeWrites) {
+        public JavaPath(EventGraph graph, Expr guard) {
+            this(graph, guard, null);
+        }
+    }
 
     @FunctionalInterface
     public interface ExpansionCheck extends Runnable {

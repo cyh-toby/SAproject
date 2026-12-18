@@ -113,7 +113,7 @@ record JavaParameters(List<Input> inputs, Expr domain, int stringSlots, boolean 
         for (int i = 0; i < stringSlots; i++) {
             var str = heap.allocate(World.get().getTypeSystem().getClassType("java.lang.String"), 0);
             str.decimal = (Expr) values.get(i);
-            args.store(0, constant(i), str);
+            args.addArgument(constant(i), str);
         }
         return List.of(args);
     }

@@ -30,7 +30,8 @@ public final class SmtEncoder {
     public record Result(Candidate candidate, String unknownReason) {}
 
     /** Graph for the witness, a reachable gap, or one representative negative path. */
-    public record JavaResult(Result result, EventGraph graph, int paths, long expansionNanos) {}
+    public record JavaResult(Result result, EventGraph graph, int paths, long expansionNanos,
+                             boolean beforeWrites) {}
 
     public record SharedResult(Result result, SharedGraph compiled, int candidates,
                                int refinedReads, long expansionNanos) {}
@@ -103,9 +104,20 @@ public final class SmtEncoder {
                 var encoding = new PrefixEncoding(formulas, prover, shutdown, ints, path.graph());
                 var result = encoding.solve(bounds);
                 if (result.candidate() != null) {
-                    return new JavaResult(result, path.graph(), paths, expansion);
+                    return new JavaResult(result, path.graph(), paths, expansion, false);
                 }
                 prover.pop();
+                if (result.unknownReason() != null && path.beforeWrites() != null) {
+                    // The conflicting store might itself be behind a blocked lock.
+                    // Keep the original gap unless the restricted prefix has a cycle.
+                    prover.push(condition);
+                    var prefix = new PrefixEncoding(formulas, prover, shutdown, ints, path.beforeWrites());
+                    var early = prefix.solve(bounds);
+                    if (early.candidate() != null) {
+                        return new JavaResult(early, path.beforeWrites(), paths, expansion, true);
+                    }
+                    prover.pop();
+                }
                 // A gap on one input cannot hide a real cycle on a different input.
                 if (gap == null) {
                     gap = result.unknownReason();
@@ -116,7 +128,7 @@ public final class SmtEncoder {
                 ints.clearExpressionCache();
             }
             if (paths == 0) gap = "No valid entry inputs satisfy the requested domain and fixed arguments";
-            return new JavaResult(new Result(null, gap), representative, paths, expansion);
+            return new JavaResult(new Result(null, gap), representative, paths, expansion, false);
         });
     }
 

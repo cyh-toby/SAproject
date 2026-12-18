@@ -17,14 +17,11 @@ import pascal.taie.ir.stmt.Cast;
 import pascal.taie.ir.stmt.Copy;
 import pascal.taie.ir.stmt.Goto;
 import pascal.taie.ir.stmt.If;
-import pascal.taie.ir.stmt.LoadArray;
 import pascal.taie.ir.stmt.Nop;
 import pascal.taie.ir.stmt.Stmt;
-import pascal.taie.ir.stmt.StoreArray;
 import pascal.taie.ir.stmt.SwitchStmt;
 import pascal.taie.ir.stmt.Unary;
 import pascal.taie.language.classes.JMethod;
-import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
 
@@ -125,9 +122,16 @@ final class JavaFrame {
     }
 
     Expr binary(BinaryExp exp) {
-        if (exp instanceof ComparisonExp) throw unsupported("long or floating point comparison " + exp);
         Object a = value(exp.getOperand1()), b = value(exp.getOperand2());
-        var op = Expr.Op.valueOf(((Enum<?>) exp.getOperator()).name());
+        return binary(exp, operator(exp), LightMemory.use(a), LightMemory.use(b));
+    }
+
+    private static Expr.Op operator(BinaryExp exp) {
+        if (exp instanceof ComparisonExp) throw unsupported("long or floating point comparison " + exp);
+        return Expr.Op.valueOf(((Enum<?>) exp.getOperator()).name());
+    }
+
+    private Expr binary(BinaryExp exp, Expr.Op op, Object a, Object b) {
         if ((a instanceof Ref || a == Null.VALUE) && (b instanceof Ref || b == Null.VALUE)) {
             if ((a instanceof Ref x && x.lambda != null) || (b instanceof Ref y && y.lambda != null)) {
                 throw unsupported("identity comparison of a lambda");
@@ -147,44 +151,54 @@ final class JavaFrame {
         return Expr.of(op, x, y);
     }
 
+    Object convert(Type target, Var from) {
+        var v = value(from);
+        // A guaranteed upcast (including a store into Object[]) cannot
+        // throw. Preserve the read provenance until the eventual consumer.
+        if (target instanceof ReferenceType && from.getType() instanceof ReferenceType
+                && World.get().getTypeSystem().isSubtype(target, from.getType())) return v;
+        return checked(target, v);
+    }
+
     static Object checked(Type type, Object value) {
         if (type instanceof ReferenceType) {
+            value = LightMemory.use(value);
             if (value == Null.VALUE || World.get().getTypeSystem().isSubtype(type, ref(value).type)) return value;
             throw unsupported("invalid reference conversion to " + type);
         }
-        return switch (type.getName()) {
-            case "int" -> integer(value);
-            case "boolean" -> Expr.of(AND, integer(value), Expr.ONE);
-            case "byte" -> Expr.of(I2B, integer(value));
-            case "short" -> Expr.of(I2S, integer(value));
-            case "char" -> Expr.of(I2C, integer(value));
+        var x = integer(LightMemory.raw(value));
+        var converted = switch (type.getName()) {
+            case "int" -> x;
+            case "boolean" -> Expr.of(AND, x, Expr.ONE);
+            case "byte" -> Expr.of(I2B, x);
+            case "short" -> Expr.of(I2S, x);
+            case "char" -> Expr.of(I2C, x);
             default -> throw unsupported("primitive conversion to " + type);
         };
+        return LightMemory.derived(converted, value, null);
     }
 
-    void local(JavaHeap heap, int tid) {
+    void local(JavaHeap heap) {
         if (stmt instanceof AssignLiteral assign) {
             locals.put(assign.getLValue(), heap.literal(assign.getRValue()));
         } else if (stmt instanceof Copy copy) {
             locals.put(copy.getLValue(), value(copy.getRValue()));
         } else if (stmt instanceof Binary bin) {
-            locals.put(bin.getLValue(), binary(bin.getRValue()));
+            var exp = bin.getRValue();
+            var a = value(exp.getOperand1());
+            var b = value(exp.getOperand2());
+            var op = operator(exp);
+            if (op == DIV || op == REM) LightMemory.use(b);
+            var result = binary(exp, op, LightMemory.raw(a), LightMemory.raw(b));
+            locals.put(bin.getLValue(), LightMemory.derived(result, a, b));
         } else if (stmt instanceof Unary unary && unary.getRValue() instanceof NegExp neg) {
-            locals.put(unary.getLValue(), Expr.of(NEG, integer(value(neg.getOperand()))));
+            var arg = value(neg.getOperand());
+            var result = Expr.of(NEG, integer(LightMemory.raw(arg)));
+            locals.put(unary.getLValue(), LightMemory.derived(result, arg, null));
         } else if (stmt instanceof Unary unary && unary.getRValue() instanceof ArrayLengthExp array) {
             locals.put(unary.getLValue(), ref(value(array.getBase())).length);
         } else if (stmt instanceof Cast cast) {
-            locals.put(cast.getLValue(), checked(cast.getRValue().getCastType(), value(cast.getRValue().getValue())));
-        } else if (stmt instanceof LoadArray load) {
-            var access = load.getArrayAccess();
-            var array = ref(value(access.getBase()));
-            locals.put(load.getLValue(), array.load(integer(value(access.getIndex())), path));
-        } else if (stmt instanceof StoreArray store) {
-            var access = store.getArrayAccess();
-            var array = ref(value(access.getBase()));
-            var index = integer(value(access.getIndex()));
-            array.checkIndex(index, path);
-            array.store(tid, index, checked(((ArrayType) array.type).elementType(), value(store.getRValue())));
+            locals.put(cast.getLValue(), convert(cast.getRValue().getCastType(), cast.getRValue().getValue()));
         } else if (!(stmt instanceof If || stmt instanceof Goto || stmt instanceof Nop || stmt instanceof SwitchStmt)) {
             throw unsupported("unsupported Java instruction " + stmt);
         }

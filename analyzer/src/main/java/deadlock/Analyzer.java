@@ -110,8 +110,10 @@ public final class Analyzer {
                     // then verify the proposed interleaving against those fresh local traces.
                     var replay = program.javaExpansion().builder().build(bounds, concrete, candidate.inputs());
                     if (replay.guard() != Expr.ONE) throw new IllegalStateException("Incomplete concretization");
-                    var waits = JavaReplay.check(replay.graph(), bounds, candidate);
-                    return new Result(Status.DEADLOCK, "", replay.graph(), candidate, waits,
+                    graph = search.beforeWrites() ? replay.beforeWrites() : replay.graph();
+                    if (graph == null) throw new IllegalStateException("Missing pre-write trace during replay");
+                    var waits = JavaReplay.check(graph, bounds, candidate);
+                    return new Result(Status.DEADLOCK, "", graph, candidate, waits,
                             System.nanoTime() - start, solverTime, search.paths());
                 }
                 String reason = search.result().unknownReason();

@@ -4,7 +4,7 @@
 
 | Java 分析 | Tai-e | 单文件命令 | 适用场景 |
 |---|---|---|---|
-| 轻量版（默认） | `-a deadlock` | `analyze` | 线程间只传递参数和只读数据，按输入路径分区域求解 |
+| 轻量版（默认） | `-a deadlock` | `analyze` | 允许共享读写，按输入路径分区域求解。跨线程传值不影响控制流和同步时可直接使用 |
 | 共享版 | `-a deadlock-shared` | `analyze --shared` | 静态变量或全局数组的值影响控制流，用同一套 SMT 约束求解所有线程的输入、读写和调度 |
 
 ## 用 Tai-e 分析普通 Java 程序
@@ -74,10 +74,14 @@ java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-d
 
 ### 轻量版支持范围
 
+轻量版跟踪字段和数组的读值来源。只写共享数据、将读值用于普通计算或记录统计量，通常可以继续分析。例如在 `synchronized` 转账方法内先做 `balance -= amount` 再调用对方的同步方法，只要余额没有影响控制流或加锁，仍能找到反向转账造成的等待环。赋值右侧的调用、加锁和异常检查仍会执行。
+
+每个线程从 `start()` 时的快照出发，能使用自己的更新。若另一线程的写入可能改变某次读取，并且该值用于分支、循环、锁对象、线程目标、下标、除数或其他可能改变执行的操作，则在**使用点**截断。此时也会尝试寻找相关写入发生前就能形成的死锁。若截断可达且未找到有效死锁，返回 `UNKNOWN`。静态标量或全局数组参与这种决策时可改用 `--shared`。两版都无法一般性地求解跨线程传递的可变实例字段值。
+
 - 所有线程共享一组符号参数，支持 32 位整数运算、溢出、移位、条件分支、`switch` 和有界循环。SMT 按路径条件划分输入域，并在各区域内求解参数和调度。若检查 1024 条路径后仍有未覆盖输入或求解超时，未找到死锁时报告 `UNKNOWN`。
-- 支持对象、实例方法、构造器、一维数组的符号长度和下标、线程私有数据、发布后只读的字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。
+- 支持对象、实例方法、构造器、一维数组的符号长度和下标、线程私有数据、共享字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。
 - `synchronized` 代码块、实例同步方法、静态同步方法及默认构造的 `ReentrantLock.lock/unlock` 均按可重入语义建模。一个对象的内置监视器和它作为显式锁时的状态各自独立。
-- 假设无异步中断、无外部取消、常规控制台输出正常结束，有限 `sleep` 不引入等待边。只分析受支持的正常路径。可能抛出的未建模操作、并发修改共享字段、并发类初始化、等待通知、定时等待、显式使用线程对象监视器、线程池和未知库调用等会截断对应路径。超出普通指令展开资源限额也报告覆盖缺口。
+- 假设无异步中断、无外部取消、常规控制台输出正常结束，有限 `sleep` 不引入等待边。只分析受支持的正常路径。可能抛出的未建模操作、并发类初始化、等待通知、定时等待、显式使用线程对象监视器、线程池和未知库调用等会截断对应路径。超出普通指令展开资源限额也报告覆盖缺口。
 - 找到候选后，将求出的参数代回 Tai-e IR，重新展开各线程，再独立重放事件，检查锁所有权、线程生命周期、预算和环。更多细节见[架构设计](架构.md)和[原版 Java 基准](benchmarks/JAVA.md)。
 
 ### 单文件和编译目录
@@ -144,6 +148,7 @@ python -B benchmarks/summarize.py --loops raw
 | [DeadlockAnalysis](analyzer/src/main/java/pku/DeadlockAnalysis.java) 与 [deadlock.yml](analyzer/src/main/deadlock.yml) | 注册课程式分析，从当前 World 读取主方法，返回结果并输出报告 |
 | [JavaParameters](analyzer/src/main/java/deadlock/frontend/taie/JavaParameters.java) 和 [JavaDecisions](analyzer/src/main/java/deadlock/frontend/taie/JavaDecisions.java) | 建立入口符号变量和取值域，收集所有线程共享的路径约束 |
 | [JavaExpansion](analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 和 [JavaReplay](analyzer/src/main/java/deadlock/replay/JavaReplay.java) | 普通 Java 对象、线程、监视器和事件重放 |
+| [LightMemory](analyzer/src/main/java/deadlock/frontend/taie/LightMemory.java) | 轻量版启动快照、读值依赖与跨线程写入检查 |
 | [SharedExpansion](analyzer/src/main/java/deadlock/frontend/taie/SharedExpansion.java) 和 [SharedGraph](analyzer/src/main/java/deadlock/model/SharedGraph.java) | 按线程展开带条件的 Java 事件、合并分支、跨线程切片 |
 | [SharedMemory](analyzer/src/main/java/deadlock/smt/SharedMemory.java) 和 [SharedReplay](analyzer/src/main/java/deadlock/replay/SharedReplay.java) | 编码最近写入与数组别名，独立重建共享内存与读值来源 |
 | [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行与分析流程，判定三种结果 |
