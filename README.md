@@ -5,7 +5,7 @@
 | Java 分析 | Tai-e | 单文件命令 | 适用场景 |
 |---|---|---|---|
 | 轻量版（默认） | `-a deadlock` | `analyze` | 允许共享读写，按输入路径分区域求解。跨线程传值不影响控制流和同步时可直接使用 |
-| 共享版 | `-a deadlock-shared` | `analyze --shared` | 静态变量或全局数组的值影响控制流，用同一套 SMT 约束求解所有线程的输入、读写和调度 |
+| 共享版 | `-a deadlock-shared` | `analyze --shared` | 共享字段、数组元素或对象引用影响分支、取锁或动态调用时，联合求解输入、跨线程读写和调度 |
 
 ## 用 Tai-e 分析普通 Java 程序
 
@@ -57,27 +57,29 @@ java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-d
 
 默认报告写入 `result.txt`。以 `-a "deadlock=max-iterations:12;max-threads:24"` 覆盖界限。分析从新进程的初始状态开始。
 
-### 共享全局变量
+### 共享字段、数组与动态分派
 
 在 [FlagOrder.java](benchmarks/shared/FlagOrder.java) 中，T1 持有 A，写入 `flag = x + y`，再请求 B。T2 持有 B，只有读到 `flag == 42` 且 `x == 73` 才请求 A。
 
 ```powershell
 .\gradlew.bat run --args="-cp benchmarks/shared --input-classes FlagOrder -a deadlock-shared --output build/shared-flag.txt"
 .\gradlew.bat run --args="-cp benchmarks/shared -m ReadyJoin -a deadlock-shared=arg-count:2 --output build/shared-ready.txt"
+.\gradlew.bat run --args="-cp benchmarks/heap -m DispatchSwitch -a deadlock-shared=arg-count:1 --output build/shared-dispatch.txt"
 ```
 
 第一条命令求得 `73 -31`。报告用 `e编号` 标识实际读写，`from e编号` 给出读取来源，`from initial` 表示初始零值。把写入移到取得 B 之后，如 [FlagAfterLock.java](benchmarks/shared/FlagAfterLock.java)，成环所需的值就不可能及时写入。第二条命令处理标准主方法，求得 `17 18`。参见[更多正反例与差分验证](benchmarks/shared/README.md)。
 
 - 共享版采用**顺序一致性（SC）**。普通和 `volatile` 字段的读写都在同一条时间线上，每次读取最近已完成的同位置写入。普通字段存在数据竞争时，Java 内存模型还可能允许其他结果。界内无环的结论只覆盖 SC。
-- 支持可写的 `static int/boolean/byte/short/char` 和由静态字段指向的一维对应类型数组。按数组对象粉碎成一个抽象位置，保留别名，候选可能依赖下标时再增量核对下标，不按数组长度建模。锁对象数组保留对象身份。并发改写静态引用和非全局数组仍有覆盖限制。
-- 对已发布对象的上述标量实例字段，共享版允许只写或可证明仅做记账的更新。例如 [UCLA Transfer](https://github.com/ucla-pls/baseline/blob/9bebeb7fed14dcd6ea384e0d45fd3a5d26485e91/src/edu/ucla/pls/baseline/Transfer.java#L65-L75) 的余额只参与加减和原字段回写，两版都能找到反向转账的锁环。若并发修改的余额用于分支、调用参数、返回值、除法等，仍保守截断。这里不会假设其他线程读到了某个余额。
+- 支持静态与实例字段中的 `int/boolean/byte/short/char` 及对象引用。实例字段按对象身份和字段签名区分。被线程捕获的局部数组、实例数组和静态数组都按数组对象粉碎，必要时精化具体下标。支持一维基本类型数组和引用数组。
+- 第三条命令分析 [DispatchSwitch](benchmarks/heap/DispatchSwitch.java)。当输入为 `42` 时，一个线程把共享接口字段换成反向取锁的实现。另一个线程读取对象编号后调用对应实现，形成两线程环。报告用 `object #N` 和 `null` 表示引用值。见[共享堆正反例](benchmarks/heap/README.md)。
+- 当一个引用可能读到多个对象时，按候选身份分别展开，SMT 联合决定读取来源与实际调用。支持受保护的引用替换、引用比较、`instanceof` 和可解析的虚方法与接口调用。候选过多、无法建模的库调用、可达空引用解引用等仍可能产生 `UNKNOWN`。不覆盖可变的 `long/float/double` 共享状态、反射或任意 JDK 内部堆。
 - 在一个求解器会话中合并相容分支，切掉与同步、截断及循环计数无关的读写，联合求解剩余事件。重放时从初始状态逐次计算读值，逐步检查线程、锁和等待环。内部读值不会被当成命令行参数。共享版没有轻量版的 1024 条输入路径限制，仍受展开资源、用户界限和超时限制。
 
 ### 轻量版支持范围
 
 轻量版跟踪字段和数组的读值来源。只写共享数据、将读值用于普通计算或记录统计量，通常可以继续分析。例如在 `synchronized` 转账方法内先做 `balance -= amount` 再调用对方的同步方法，只要余额没有影响控制流或加锁，仍能找到反向转账造成的等待环。赋值右侧的调用、加锁和异常检查仍会执行。
 
-每个线程从 `start()` 时的快照出发，能使用自己的更新。若另一线程的写入可能改变某次读取，并且该值用于分支、循环、锁对象、线程目标、下标、除数或其他可能改变执行的操作，则在**使用点**截断。此时也会尝试寻找相关写入发生前就能形成的死锁。若截断可达且未找到有效死锁，返回 `UNKNOWN`。静态标量或全局数组参与这种决策时可改用 `--shared`。两版都无法一般性地求解跨线程传递的可变实例字段值。
+每个线程从 `start()` 时的快照出发，能使用自己的更新。若另一线程的写入可能改变某次读取，并且该值用于分支、循环、锁对象、线程目标、下标、除数或其他可能改变执行的操作，则在**使用点**截断。此时也会尝试寻找相关写入发生前就能形成的死锁。若截断可达且未找到有效死锁，返回 `UNKNOWN`。共享字段、数组或引用参与这种决策时可改用 `--shared`。
 
 - 所有线程共享一组符号参数，支持 32 位整数运算、溢出、移位、条件分支、`switch` 和有界循环。SMT 按路径条件划分输入域，并在各区域内求解参数和调度。若检查 1024 条路径后仍有未覆盖输入或求解超时，未找到死锁时报告 `UNKNOWN`。
 - 支持对象、实例方法、构造器、一维数组的符号长度和下标、线程私有数据、共享字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。

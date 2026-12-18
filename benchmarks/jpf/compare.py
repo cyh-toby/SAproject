@@ -70,8 +70,8 @@ def build_jpf(repo, work):
     (work / "site.properties").write_text("jpf-core = ${config_path}\n", encoding="ascii")
 
 
-def catalog(work, shared_demos=False):
-    cases = ROOT / "benchmarks" / ("shared" if shared_demos else "java")
+def catalog(work, shared_demos=False, heap=False):
+    cases = ROOT / "benchmarks" / ("heap" if heap else "shared" if shared_demos else "java")
 
     def rows(name):
         with (cases / name).open(encoding="utf-8") as f:
@@ -98,7 +98,9 @@ def catalog(work, shared_demos=False):
             args = ", ".join(f"Integer.parseInt(a[{i}])" for i in range(arities[name]))
             adapters.append(f"class Start{name} {{ public static void main(String[] a) throws Exception "
                             f"{{ {name}.main({args}); }} }}")
-    if not shared_demos and (not fixed or not zero):
+    if heap and (not fixed or zero or adapters):
+        raise ValueError("Expected concrete inputs for each standard heap benchmark entry")
+    if not heap and not shared_demos and (not fixed or not zero):
         raise ValueError("Expected both fixed-input and argument-free benchmark cases")
     javac(cases, work / "targets", sources, "--release", "17")
     if adapters:
@@ -145,7 +147,7 @@ def taie_result(report, name, values, cycle, shared_demos=False):
     verdict = re.search(r"^(DEADLOCK|NO_DEADLOCK_WITHIN_BOUNDS)  <(\w+): void main\(", report, re.M)
     if not verdict or verdict[2] != name:
         return "UNKNOWN"
-    if shared_demos and "Java shared globals  memory=SC" not in report:
+    if shared_demos and "Java shared heap  memory=SC" not in report:
         return "UNKNOWN"
     if verdict[1] == DEAD:
         ring = re.search(r"^Cycle: (.*)$", report, re.M)
@@ -156,10 +158,11 @@ def taie_result(report, name, values, cycle, shared_demos=False):
     return verdict[1]
 
 
-def compare(work, out, timeout, shared_demos=False):
+def compare(work, out, timeout, shared_demos=False, heap=False):
     lib = ROOT / "analyzer/build/install/analyzer/lib"
     failures = 0
-    queries = catalog(work, shared_demos)
+    queries = catalog(work, shared_demos, heap)
+    shared = shared_demos or heap
     javac(Path(__file__).resolve().parent, work / "batch", [Path("Batch.java")])
     jpf_commands, taie_commands, targets = [], [], []
     for row in queries:
@@ -171,7 +174,7 @@ def compare(work, out, timeout, shared_demos=False):
         jpf_commands.append(["+site=site.properties", "+jpf-core.classpath=build/classes;build/classes/modules",
                              "+classpath=targets", target, *values])
         cli = ["analyze", "targets", name]
-        if shared_demos:
+        if shared:
             cli.append("--shared")
         if not adapter:
             cli += ["--arg-count", str(len(values))]
@@ -189,7 +192,7 @@ def compare(work, out, timeout, shared_demos=False):
             name, inputs = row["class"], row["inputs"]
             target, values = targets[i]
             jp, states = jpf_result(jpf[i], target, values)
-            ta = taie_result(taie[i], name, values, row["cycle"], shared_demos)
+            ta = taie_result(taie[i], name, values, row["cycle"], shared)
             match = jp == ta == row["expected"] and jp in (DEAD, CLEAR)
             failures += not match
             writer.writerow([name, inputs, row["expected"], jp, ta, states, str(match).lower()])
@@ -202,16 +205,17 @@ def compare(work, out, timeout, shared_demos=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jpf", type=Path, required=True, help=f"Local jpf-core repo containing {REV}")
-    parser.add_argument("--shared-demos", action="store_true",
-                        help="Check benchmarks/shared with --shared instead of the default catalog")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--shared-demos", action="store_true", help="Check benchmarks/shared with --shared")
+    suites.add_argument("--heap", action="store_true", help="Check benchmarks/heap with --shared")
     parser.add_argument("--out", type=Path, help="Override the per-suite report directory")
     parser.add_argument("--timeout", type=int, default=300, help="Per-tool timeout in seconds")
     args = parser.parse_args()
     if not (ROOT / "analyzer/build/install/analyzer/lib/analyzer.jar").is_file():
         parser.error("Build :analyzer:installDist first")
-    suite = "jpf-shared" if args.shared_demos else "jpf"
+    suite = "jpf-heap" if args.heap else "jpf-shared" if args.shared_demos else "jpf"
     output = (args.out or ROOT / "analyzer/build/benchmarks" / suite).resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         build_jpf(args.jpf.resolve(), Path(tmp))
-        raise SystemExit(int(compare(Path(tmp), output, args.timeout, args.shared_demos)))
+        raise SystemExit(int(compare(Path(tmp), output, args.timeout, args.shared_demos, args.heap)))

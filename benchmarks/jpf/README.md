@@ -23,6 +23,10 @@
 
 共享版的核验还要求每次报告标明顺序一致性模型，且阳性重放中能找到共享读对应的写事件。数组样例都访问下标 1，只检验写入和覆盖的顺序。
 
+## 可变共享堆
+
+[共享堆基准](../heap/README.md)的 16 个标准入口各测试两组具体输入。[32 次对照](heap.tsv)全部一致，8 次有环、24 次无环。JPF 共报告 613 个新状态。所有有环输入都是共享版符号查询得到的触发值。JPF 检查这批给定输入的线程交错，不能由 32 次检查推出整个整数域的完备性。
+
 ## 如何运行
 
 在仓库根目录执行下列命令。实测环境为 Windows x64、Temurin 17.0.20.1+1、Python 3 和 Git。请将同一套较新的 JDK 17 的 `java` 和 `javac` 放在 PATH 前面。JPF 使用 JDK 内部接口，在本机旧版 JDK 17.0.4.1 上因缺少 `JavaSecurityPropertiesAccess` 无法编译。
@@ -39,7 +43,10 @@ python -B benchmarks/jpf/compare.py --jpf build/jpf-java17
 
 ```powershell
 python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --shared-demos
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --heap
 ```
+
+第二条命令读取 [heap/fixed.tsv](../heap/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-heap/`。
 
 ## 判定方法和边界
 

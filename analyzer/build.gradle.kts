@@ -106,6 +106,7 @@ tasks.withType<Test>().configureEach {
     })
     systemProperty("benchmarks.dir", rootProject.file("benchmarks").absolutePath)
     inputs.dir(rootProject.file("benchmarks/shared"))
+    if (name == "test") inputs.dir(rootProject.file("benchmarks/heap"))
     systemProperty("shared.dir", rootProject.file("benchmarks/shared").absolutePath)
     if (name != "benchmark") systemProperty("subjects.dir", subjectClasses.get().asFile.absolutePath)
     inputs.dir(file("src/test/pku"))
