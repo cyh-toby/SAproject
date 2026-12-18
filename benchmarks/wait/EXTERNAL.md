@@ -1,5 +1,7 @@
 # 等待与通知的外部基准复测
 
+本表记录[加入整次命令时限前的版本](https://github.com/cyh-toby/SAproject/tree/ffa8ba133e8d7c0edd3bba2dfc2a4563e4cfad29)。当时的 30 秒仅约束 SMT 会话。当前命令还计入编译、加载和重放，并为每次分析启动独立工作进程。两版耗时口径不同。
+
 [逐入口数据](../results/wait-external.tsv)沿用[上次共享堆实验](../results/heap-external.tsv)的 146 个原始 `main`。增加监视器等待与通知后，共享版有 **12 项从 `UNKNOWN` 变为确定结论**，其中 6 项全局阻塞，6 项在界限内未发现死锁。轻量版逐项状态和环长保持不变。
 
 |模式|等待环 `DEADLOCK`|全局阻塞 `GLOBAL_BLOCKED`|界限内未发现死锁|`UNKNOWN`|

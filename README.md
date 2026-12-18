@@ -83,6 +83,8 @@ java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-d
 
 [MesaRetry](benchmarks/wait/MesaRetry.java) 的触发输入是 `73`。通知者写入资源数量 1，执行 `notify()`，又在离开临界区前将数量减到 0。等待者重新取得锁后读到 0，再次等待。通知者已退出，因此报告 `GLOBAL_BLOCKED`。换成 [MesaRestored](benchmarks/wait/MesaRestored.java)，资源会得到补充。
 
+这是 [Mesa 式监视器](https://bwlampson.site/23-ProcessesInMesa/WebPage.html)的典型行为。真实通知发出后，第三个线程也可能先拿到锁、取走资源。因此 `while (!ready) gate.wait()` 每次醒来都要重新检查条件。[Java 规范允许的虚假唤醒](https://docs.oracle.com/javase/specs/jls/se17/html/jls-17.html#jls-17.2.1)是另一条路径，等待者没有收到通知也能醒来。当前共享版覆盖前者，排除后者。
+
 - 支持持有同一对象监视器时调用 `wait()`、`wait(0L)`、`wait(0L, 0)`、`notify()`、`notifyAll()`。等待时放开这把锁的全部重入层，保留外层其他锁。收到通知后还得重新竞争监视器。报告会列出通知选择了哪些等待事件。
 - 假定没有中断和虚假唤醒。正超时等待、未持锁调用和 `java.util.concurrent.locks.Condition` 等尚未建模，可达时可能导致 `UNKNOWN`。轻量版保留原有行为。
 - 共享版识别出的纯条件等待循环单独自适应展开，直到找到见证或排除更深重试。带写入或其他业务操作的循环继续消耗普通迭代预算。见[论文调研和编码设计](benchmarks/wait/DESIGN.md)、[16 组程序](benchmarks/wait/README.md)与[外部实测](benchmarks/wait/EXTERNAL.md)。
@@ -130,7 +132,22 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 | `--max-iterations` | 4 | 所有线程和调用在已完成前缀中进入普通循环体的总次数。共享版识别出的纯等待循环独立计数 |
 | `--max-thread-depth` | 3 | 主线程深度为 0 |
 | `--max-threads` | 16 | 含主线程在内的线程数，可调至 32。共享版按同一前缀内实际启动的线程计数 |
-| `--timeout-ms` | 30000 | 每次求解器会话的毫秒限时，0 关闭。普通 Java 的一次会话覆盖各路径的展开及求解 |
+| `--timeout-ms` | 30000 | 单次分析的总时限，单位毫秒。0 使用默认值，负数报错 |
+
+### 调整分析时限
+
+轻量版和共享版默认都限时 **30 秒**。下面两条命令都将时限调为 5 秒。第一条使用已安装的命令，第二条使用课程式入口。
+
+```powershell
+& .\analyzer\build\install\analyzer\bin\analyzer.bat analyze benchmarks/wait/MesaRetry.java --shared --timeout-ms 5000
+.\gradlew.bat run --args="-cp benchmarks/wait -m MesaRetry -a deadlock-shared=arg-count:1;timeout-ms:5000 --output build/mesa.txt"
+```
+
+轻量版去掉第一条的 `--shared`，或将第二条的 `deadlock-shared` 改成 `deadlock`。直接在 PowerShell 里传入含分号的分析配置时，给整个配置加引号，例如 `-a 'deadlock-shared=arg-count:1;timeout-ms:5000'`。
+
+从项目命令行入口开始计时，覆盖工作 JVM 启动、编译目标源码、加载 Tai-e、展开、全部 SMT 查询、重放和生成报告。不同路径或循环加深共用同一时限。到期时终止工作进程并输出 `UNKNOWN` 和超时原因，课程式入口也会覆盖 `--output` 指定的报告。Gradle 构建、启动外层 JVM 及最后的进程回收和报告写出有额外耗时。这个选项只限制分析工具的运行时间，目标程序的定时 `wait` 仍不在模型内。
+
+独立命令、项目的 `gradlew run` 和打包的 `tai-e-deadlock.jar` 都使用[进程级时限](analyzer/src/main/java/deadlock/CommandDeadline.java)。直接嵌入 `Analyzer` 或绕过项目启动器调用框架原始 `pascal.taie.Main` 时只能协作式取消，无法强制终止卡在原生库中的代码。需要硬时限时应使用项目命令行入口。
 
 ### 结果解释
 

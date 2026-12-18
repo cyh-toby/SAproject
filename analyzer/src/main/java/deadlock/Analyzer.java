@@ -16,10 +16,39 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /** One analysis has its own event ids, symbolic state, solver and concrete replay. */
 public final class Analyzer {
     private Analyzer() {}
+
+    public static final long DEFAULT_TIMEOUT_MS = 30_000;
+
+    static long timeoutMillis(long ms) {
+        if (ms < 0) throw new IllegalArgumentException("timeout-ms must be nonnegative");
+        return ms == 0 ? DEFAULT_TIMEOUT_MS : ms;
+    }
+
+    /** Embedded callers share one budget between expansion, all solvers and replay.
+     * The process-level guard additionally covers uninterruptible native calls. */
+    private record Budget(long start, long millis) {
+        Budget(long timeout) {
+            this(System.nanoTime(), timeoutMillis(timeout));
+        }
+
+        long remaining() {
+            long left = millis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            if (left <= 0) throw new IllegalStateException("analysis timeout after " + millis + " ms");
+            return left;
+        }
+
+        Result finish(Result result) {
+            long elapsed = System.nanoTime() - start;
+            if (TimeUnit.NANOSECONDS.toMillis(elapsed) < millis) return result;
+            return new Result(Status.UNKNOWN, "analysis timeout after " + millis + " ms",
+                    null, null, List.of(), elapsed, result.solverNanos());
+        }
+    }
 
     public enum Status { DEADLOCK, GLOBAL_BLOCKED, NO_DEADLOCK_WITHIN_BOUNDS, UNKNOWN }
 
@@ -38,20 +67,25 @@ public final class Analyzer {
     }
 
     public static Result analyze(Program program, Bounds bounds) {
-        return analyze(program, bounds, Map.of(), 0);
+        return analyze(program, bounds, Map.of(), DEFAULT_TIMEOUT_MS);
     }
 
     public static Result analyzeShared(Program program, Bounds bounds) {
-        return analyzeShared(program, bounds, Map.of(), 0);
+        return analyzeShared(program, bounds, Map.of(), DEFAULT_TIMEOUT_MS);
     }
 
     public static Result analyzeShared(Program program, Bounds bounds, Map<Integer, Integer> fixed,
                                        long timeoutMillis) {
-        long start = System.nanoTime();
+        var budget = new Budget(timeoutMillis);
+        return budget.finish(shared(program, bounds, fixed, budget));
+    }
+
+    private static Result shared(Program program, Bounds bounds, Map<Integer, Integer> fixed, Budget budget) {
+        long start = budget.start();
         EventGraph graph = null;
         String stage = "Shared Java expansion and SMT";
         try {
-            var search = SmtEncoder.solveShared(program.javaExpansion(), bounds, timeoutMillis, fixed);
+            var search = SmtEncoder.solveShared(program.javaExpansion(), bounds, budget.remaining(), fixed);
             long solver = System.nanoTime() - start - search.expansionNanos();
             var compiled = search.compiled();
             graph = compiled.graph();
@@ -84,7 +118,12 @@ public final class Analyzer {
 
     public static Result analyze(Program program, Bounds bounds, Map<Integer, Integer> fixedInputs,
                                  long timeoutMillis) {
-        long start = System.nanoTime();
+        var budget = new Budget(timeoutMillis);
+        return budget.finish(light(program, bounds, fixedInputs, budget));
+    }
+
+    private static Result light(Program program, Bounds bounds, Map<Integer, Integer> fixedInputs, Budget budget) {
+        long start = budget.start();
         long solverStart = 0;
         long solverTime = 0;
         EventGraph graph = null;
@@ -93,7 +132,7 @@ public final class Analyzer {
             if (program.javaExpansion() != null) {
                 stage = "Java symbolic execution and SMT";
                 solverStart = System.nanoTime();
-                var search = SmtEncoder.solveJava(program.javaExpansion(), bounds, timeoutMillis, fixedInputs);
+                var search = SmtEncoder.solveJava(program.javaExpansion(), bounds, budget.remaining(), fixedInputs);
                 solverTime = System.nanoTime() - solverStart - search.expansionNanos();
                 graph = search.graph();
                 var candidate = search.result().candidate();
@@ -127,11 +166,11 @@ public final class Analyzer {
                 var cache = new IdentityHashMap<Expr, Boolean>();
                 graph = new EventGraphBuilder(program, bounds, (inputs, guard) ->
                         guard == Expr.ONE || guard != Expr.ZERO && cache.computeIfAbsent(guard,
-                                g -> feasible(inputs, g, timeoutMillis))).build(fixedInputs);
+                                g -> feasible(inputs, g, budget.remaining()))).build(fixedInputs);
             }
             stage = "SMT";
             solverStart = System.nanoTime();
-            var result = SmtEncoder.solve(graph, bounds, timeoutMillis, fixedInputs);
+            var result = SmtEncoder.solve(graph, bounds, budget.remaining(), fixedInputs);
             solverTime = System.nanoTime() - solverStart;
             if (result.candidate() != null) {
                 stage = "witness replay";

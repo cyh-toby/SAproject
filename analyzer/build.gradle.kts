@@ -60,7 +60,7 @@ tasks.register<Jar>("fatJar") {
     dependsOn(buildTaiE, prepareSmt)
     archiveFileName.set("tai-e-deadlock.jar")
     destinationDirectory.set(layout.buildDirectory)
-    manifest { attributes["Main-Class"] = "pascal.taie.Main" }
+    manifest { attributes["Main-Class"] = "deadlock.Main" }
     from(sourceSets.main.get().output)
     from(zipTree(taie.resolve("build/$jarName"))) {
         exclude("tai-e-analyses.yml", "META-INF/MANIFEST.MF")
@@ -118,6 +118,7 @@ tasks.withType<Test>().configureEach {
 // check runs a small native sample. The historical protocol benchmarks are opt-in.
 tasks.test {
     useJUnitPlatform { excludeTags("legacy-benchmark") }
+    systemProperty("cli.classpath", sourceSets.main.get().runtimeClasspath.asPath)
 }
 
 fun registerBenchmark(name: String, legacy: Boolean, shared: Boolean = false) = tasks.register<Test>(name) {
@@ -198,7 +199,7 @@ tasks.register<JavaExec>("demo") {
     group = "application"
     description = "Solve for the two inputs and schedule that trigger a Java deadlock."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("pascal.taie.Main")
+    mainClass.set(application.mainClass)
     args("-cp", file("src/test/pku").absolutePath, "--input-classes", "SymbolicOrder",
         "-a", "deadlock", "--output", layout.buildDirectory.file("demo.txt").get().asFile.absolutePath)
 }

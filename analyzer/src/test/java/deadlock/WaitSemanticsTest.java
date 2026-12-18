@@ -103,6 +103,26 @@ class WaitSemanticsTest {
                         }
                     }
                 }
+                class Barging {
+                    boolean ready;
+                    public static void main(String[] args) throws InterruptedException {
+                        int mode = Integer.parseInt(args[0]);
+                        Barging gate = new Barging();
+                        Thread producer = new Thread(() -> {
+                            synchronized (gate) { gate.ready = true; gate.notify(); }
+                        });
+                        Thread competitor = new Thread(() -> {
+                            synchronized (gate) {
+                                if (mode == 91 && gate.ready) gate.ready = false;
+                            }
+                        });
+                        synchronized (gate) {
+                            producer.start();
+                            competitor.start();
+                            while (!gate.ready) gate.wait();
+                        }
+                    }
+                }
                 class AfterLoop {
                     public static void main() throws InterruptedException {
                         Object g = new Object();
@@ -184,6 +204,23 @@ class WaitSemanticsTest {
     void checkAllReachableRetriesBeforeReturningANegative() {
         var r = query("ThreeSignals", 0, null, NO_DEADLOCK_WITHIN_BOUNDS);
         assertEquals(4, r.shared().waitDepth());
+    }
+
+    @Test
+    void aThirdThreadMayTakeTheResourceAfterNotificationBeforeReacquisition() {
+        var result = query("Barging", 0, null, GLOBAL_BLOCKED);
+        var witness = result.witness();
+        assertEquals(91, witness.inputs().get(0));
+        assertEquals(1, witness.wakeups().size());
+        assertEquals(2, witness.prefix().stream().filter(s -> s.kind() == Event.Kind.WAIT).count());
+        var steps = witness.prefix();
+        var notify = steps.stream().filter(s -> s.kind() == Event.Kind.NOTIFY).findFirst().orElseThrow();
+        var take = steps.stream().filter(s -> s.kind() == Event.Kind.WRITE && s.tid() == 2)
+                .findFirst().orElseThrow();
+        var resume = steps.stream().filter(s -> s.kind() == Event.Kind.REACQUIRE).findFirst().orElseThrow();
+        assertTrue(steps.indexOf(notify) < steps.indexOf(take));
+        assertTrue(steps.indexOf(take) < steps.indexOf(resume));
+        query("Barging", 0, 0, NO_DEADLOCK_WITHIN_BOUNDS);
     }
 
     @Test

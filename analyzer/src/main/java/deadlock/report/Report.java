@@ -20,6 +20,9 @@ import java.util.StringJoiner;
 public final class Report {
     private Report() {}
 
+    // An isolated worker stages its report until the supervisor accepts it.
+    public static final String WORKER_REPORT = "deadlock.workerReport";
+
     public static void print(PrintStream out, String entry, Bounds bounds,
                              Map<Integer, Integer> fixed, Result result) {
         out.println(result.status() + "  " + entry);

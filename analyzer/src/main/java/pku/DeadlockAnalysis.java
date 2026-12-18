@@ -16,6 +16,7 @@ import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -58,7 +59,8 @@ public final class DeadlockAnalysis extends ProgramAnalysis<Analyzer.Result> {
             Report.print(out, entry, bounds, Map.of(), result);
         }
         try {
-            Files.write(world.getOptions().getOutputFile().toPath(), buffer.toByteArray());
+            var destination = System.getProperty(Report.WORKER_REPORT, world.getOptions().getOutputFile().getPath());
+            Files.write(Path.of(destination), buffer.toByteArray());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

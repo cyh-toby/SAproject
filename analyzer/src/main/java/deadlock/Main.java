@@ -10,7 +10,6 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -18,9 +17,33 @@ import java.util.Map;
         description = "Inspect Java bytecode or find bounded deadlocks and monitor wait blockages.")
 public final class Main {
     public static void main(String[] args) {
-        // Keep the lab's normal -cp ... -m ... -a ... interface, including other Tai-e passes.
-        if (args.length > 0 && args[0].startsWith("-") && Arrays.stream(args).anyMatch(
-                s -> s.equals("-a") || s.equals("--analysis") || s.startsWith("--analysis="))) {
+        long start = System.nanoTime();
+        try {
+            var limit = CommandDeadline.parse(args);
+            if (limit != null) {
+                int exit = limit.run(args, start);
+                if (exit != 0) System.exit(exit);
+                return;
+            }
+        } catch (IllegalArgumentException | java.io.IOException e) {
+            System.err.println(e.getMessage());
+            System.exit(2);
+            return;
+        }
+        execute(args);
+    }
+
+    /** Internal child entry, so a worker never starts another supervisor. */
+    static final class Worker {
+        public static void main(String[] args) {
+            execute(args);
+        }
+    }
+
+    private static void execute(String[] args) {
+        // Keep the course launcher (including other Tai-e passes) available in the fat JAR.
+        if (args.length > 0 && args[0].startsWith("-")
+                && !args[0].equals("--help") && !args[0].equals("-h")) {
             pascal.taie.Main.main(args);
             return;
         }
@@ -66,8 +89,9 @@ public final class Main {
                          description = "Creation depth, starting at zero.") int threadDepth,
                  @Option(names = "--max-threads", defaultValue = "16", paramLabel = "N",
                          description = "Potential threads, including the root.") int threads,
-                 @Option(names = "--timeout-ms", defaultValue = "30000", paramLabel = "MS",
-                         description = "Solver timeout in milliseconds per query group (0 disables).") long timeout,
+                 @Option(names = "--timeout-ms", defaultValue = "" + Analyzer.DEFAULT_TIMEOUT_MS, paramLabel = "MS",
+                         description = "Whole analysis deadline in milliseconds, including loading and replay. "
+                                 + "Zero uses the default.") long timeout,
                  @Option(names = "--input", split = ",", paramLabel = "INDEX=VALUE",
                          description = "Fix zero-based input arguments, e.g. --input 0=1,1=-2.") Map<Integer, Integer> fixed)
             throws java.io.IOException {
