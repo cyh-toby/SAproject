@@ -5,6 +5,7 @@ import deadlock.model.SourceSite;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.cfg.CFG;
 import pascal.taie.analysis.graph.cfg.CFGEdge;
+import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.ArrayLengthExp;
 import pascal.taie.ir.exp.BinaryExp;
 import pascal.taie.ir.exp.ComparisonExp;
@@ -17,6 +18,7 @@ import pascal.taie.ir.stmt.Cast;
 import pascal.taie.ir.stmt.Copy;
 import pascal.taie.ir.stmt.Goto;
 import pascal.taie.ir.stmt.If;
+import pascal.taie.ir.stmt.JumpStmt;
 import pascal.taie.ir.stmt.Nop;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.ir.stmt.SwitchStmt;
@@ -36,10 +38,22 @@ import static deadlock.model.Expr.Op.*;
 final class JavaFrame {
     record Code(CFG<Stmt> cfg, LoopEntries loops) {
         static Code of(JMethod method) {
-            var cfg = TaiEFrontend.normalCfg(method.getIR());
-            boolean marked = cfg.getIR().invokes(false).anyMatch(call -> call.isStatic()
+            var ir = method.getIR();
+            // The IR's transient result map shares read-only code across input
+            // partitions and replay, scoped to this exact (possibly patched) IR.
+            synchronized (ir) {
+                return ir.<Code>getResult(Code.class.getName(), () -> build(ir));
+            }
+        }
+
+        private static Code build(IR ir) {
+            var cfg = TaiEFrontend.normalCfg(ir);
+            boolean marked = ir.invokes(false).anyMatch(call -> call.isStatic()
                     && MethodLowering.isMarker(call.getMethodRef().resolveNullable()));
-            return new Code(cfg, marked ? null : new LoopEntries(cfg));
+            // The normal CFG has only forward fall-through and return edges
+            // unless the IR contains a goto, conditional or switch.
+            boolean needsLoops = !marked && ir.stmts().anyMatch(JumpStmt.class::isInstance);
+            return new Code(cfg, needsLoops ? new LoopEntries(cfg) : null);
         }
     }
 

@@ -8,6 +8,7 @@ import pascal.taie.World;
 import pascal.taie.analysis.graph.cfg.CFG;
 import pascal.taie.analysis.graph.cfg.CFGBuilder;
 import pascal.taie.config.AnalysisConfig;
+import pascal.taie.frontend.java.DeadlockWorldBuilder;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.InvokeDynamic;
 import pascal.taie.ir.exp.MethodHandle;
@@ -123,7 +124,8 @@ public final class TaiEFrontend {
         }
         var path = classesDir.toAbsolutePath().normalize();
         if (!path.equals(root) || world != World.get()) {
-            Main.buildWorld("-acp", path.toString(), "--input-classes",
+            Main.buildWorld("--world-builder", DeadlockWorldBuilder.class.getName(),
+                    "-acp", path.toString(), "--input-classes",
                     signature.startsWith("<") ? StringReps.getClassNameOf(signature) : signature);
             appMethods = applicationMethods(World.get());
             root = path;

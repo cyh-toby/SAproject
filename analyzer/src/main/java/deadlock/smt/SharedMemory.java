@@ -56,6 +56,7 @@ final class SharedMemory {
     }
 
     void register(Event e, IntegerFormula time, BooleanFormula done) {
+        if (graph.locations().isEmpty()) return;
         if (e.kind() == Event.Kind.CREATE) births.put(e.arg().value(), e);
         if (e.kind() != READ && e.kind() != WRITE) return;
         var loc = graph.locations().get(e.id());
@@ -63,6 +64,10 @@ final class SharedMemory {
         accesses.computeIfAbsent(loc.name(), k -> new ArrayList<>()).add(a);
         if (e.kind() == READ) reads.add(a);
         else writes.computeIfAbsent(loc.name(), k -> new ArrayList<>()).add(a);
+    }
+
+    boolean synchronizationOnly() {
+        return graph.locations().isEmpty() && graph.lateJoins().isEmpty();
     }
 
     private static boolean sameIndex(Expr a, Expr b) {
@@ -114,6 +119,15 @@ final class SharedMemory {
             candidates += sources.size();
             if (sources.isEmpty()) {
                 prover.addConstraint(b.implication(r.done, ints.equal(r.event.arg(), Expr.ZERO)));
+                continue;
+            }
+            if (!summarized && sources.size() == 1) {
+                // One definite alias: the sole write supplies the value iff
+                // it completed before this read. No "latest" clock is needed.
+                var w = sources.get(0);
+                var value = b.ifThenElse(earlier(w, r),
+                        ints.equal(r.event.arg(), w.event.arg()), ints.equal(r.event.arg(), Expr.ZERO));
+                prover.addConstraint(b.implication(r.done, value));
                 continue;
             }
             var latest = z.makeVariable("last_" + r.event.id());

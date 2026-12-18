@@ -6,6 +6,7 @@ import deadlock.model.Bounds;
 import deadlock.model.Candidate;
 import deadlock.model.Event;
 import deadlock.model.Program;
+import deadlock.smt.SolverBatch;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -102,7 +103,8 @@ class SharedOracleTest {
             assertTrue(compiler.getTask(null, fm, null, options, null, fm.getJavaFileObjectsFromPaths(files)).call());
         }
         var issues = new ArrayList<String>();
-        try (var out = Files.newBufferedWriter(output.resolve("shared.tsv"))) {
+        try (var batch = SolverBatch.open();
+             var out = Files.newBufferedWriter(output.resolve("shared.tsv"))) {
             out.write("class\tfamily\tquery\texpected\tactual\tcycle\tinputs\tstates\tcan_terminate"
                     + "\tanalysis_us\tsmt_us\tverified\treason\n");
             for (var c : tests) {

@@ -336,14 +336,25 @@ final class SharedExpansion extends JavaExpansion {
                 while (!todo.isEmpty()) {
                     var batch = todo.pollFirstEntry();
                     for (var p : batch.getValue()) {
-                        check.run();
-                        if (++steps > 200_000) throw new IllegalStateException("Shared Java instruction limit");
                         restore(p.state, p.guard);
                         var frame = p.frame;
-                        site = frame.site(iterations);
+                        int entries = batch.getKey().entries;
                         try {
-                            for (int i = batch.getKey().entries; i > 0; i--) enterLoop();
-                            step(frame);
+                            while (true) {
+                                check.run();
+                                if (++steps > 200_000) throw new IllegalStateException("Shared Java instruction limit");
+                                site = frame.site(iterations);
+                                for (int i = entries; i > 0; i--) enterLoop();
+                                if (!step(frame)) break;
+                                // Only one continuation and no pending predecessor
+                                // that could merge with it. Keep the current state
+                                // instead of copying it into and out of the queue.
+                                if (batch.getValue().size() > 1 || !todo.isEmpty()) {
+                                    enqueue(frame, guard);
+                                    break;
+                                }
+                                entries = frame.entries();
+                            }
                         } catch (Truncated ignored) {
                             // Keep already compiled prefixes of this branch.
                         } catch (UnsupportedOperationException e) {
@@ -361,12 +372,13 @@ final class SharedExpansion extends JavaExpansion {
                 enqueue(next, path);
             }
 
-            private void step(JavaFrame frame) {
+            /** True when the current frame is the sole successor of this instruction. */
+            private boolean step(JavaFrame frame) {
                 var stmt = frame.stmt;
                 if (stmt instanceof Return ret) {
                     if (implicit != null) monitor(implicit, false);
                     finish(ret.getValue() == null ? null : frame.value(ret.getValue()));
-                    return;
+                    return false;
                 }
                 if (stmt instanceof If test) {
                     Expr c = frame.binary(test.getCondition());
@@ -374,7 +386,7 @@ final class SharedExpansion extends JavaExpansion {
                         boolean yes = edge.getKind() == CFGEdge.Kind.IF_TRUE;
                         fork(frame, edge.target(), and(guard, yes ? c : not(c)));
                     }
-                    return;
+                    return false;
                 }
                 if (stmt instanceof SwitchStmt select) {
                     var key = integer(frame.value(select.getVar()));
@@ -385,7 +397,7 @@ final class SharedExpansion extends JavaExpansion {
                         other = and(other, not(test));
                     }
                     fork(frame, select.getDefaultTarget(), other);
-                    return;
+                    return false;
                 }
                 if (stmt instanceof Monitor m) {
                     monitor(ref(frame.value(m.getObjectRef())), m.isEnter());
@@ -401,7 +413,7 @@ final class SharedExpansion extends JavaExpansion {
                     storeField(frame, write);
                 } else if (stmt instanceof LoadArray read) {
                     loadArray(frame, read);
-                    return;
+                    return false;
                 } else if (stmt instanceof StoreArray write) {
                     storeArray(frame, write);
                 } else if (stmt instanceof Invoke call) {
@@ -423,11 +435,11 @@ final class SharedExpansion extends JavaExpansion {
                             next.advance();
                             enqueue(next, guard);
                         }
-                        return;
+                        return false;
                     }
                 } else frame.local(heap);
                 frame.advance();
-                enqueue(frame, guard);
+                return guard != ZERO;
             }
 
             private void bindResult(JavaFrame frame, Invoke call, Object value) {

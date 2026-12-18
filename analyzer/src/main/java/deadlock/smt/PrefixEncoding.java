@@ -36,7 +36,7 @@ final class PrefixEncoding {
     private final List<ThreadTrace> threads = new ArrayList<>();
     private final List<Occurrence> locks = new ArrayList<>();
     private final List<Gap> gaps = new ArrayList<>();
-    private final int firstJoinTarget;
+    private final boolean javaThreads;
 
     private static final class ThreadTrace {
         final List<Occurrence> events = new ArrayList<>();
@@ -82,7 +82,7 @@ final class PrefixEncoding {
         this.ints = ints;
         // Thread.currentThread() is a valid handle even in main. Sync handles
         // are only issued by CREATE, so a raw zero must remain invalid there.
-        firstJoinTarget = graph.javaThreads() ? 0 : 1;
+        javaThreads = graph.javaThreads();
         b = formulas.getBooleanFormulaManager();
         z = formulas.getIntegerFormulaManager();
         horizon = z.makeNumber(0);
@@ -98,7 +98,7 @@ final class PrefixEncoding {
             if (memory != null) memory.register(event, time, e.done);
             // Each unfinished event gets its own positive placeholder, outside the prefix.
             prover.addConstraint(b.or(e.done, z.equal(time, z.makeNumber(1L + event.id()))));
-            if (memory == null) times.add(time);
+            if (!graph.javaThreads()) times.add(time);
             threads.get(event.tid()).events.add(e);
             if (event.kind() == CREATE) {
                 // Mutually exclusive paths can reuse a child id. Only a completed CREATE
@@ -109,17 +109,18 @@ final class PrefixEncoding {
             }
             if (event.kind() == REQUIRE) locks.add(e);
         }
-        // The shared pass orders conflicting accesses per location. Other
-        // causal edges already use strict inequalities. Independent events
-        // may occupy the same clock tick and are serialized when decoding.
+        // Java program order, births, successful joins and conflicting
+        // critical sections are strictly ordered. SharedMemory also orders
+        // conflicting accesses. Decode can linearize ties by thread id.
         if (times.size() > 1) prover.addConstraint(z.distinct(times));
     }
 
     SmtEncoder.Result solve(Bounds bounds) throws Exception {
         encodePrefixes(bounds);
         if (memory != null) memory.encode();
-        encodeIntervals();
-        encodeReleasesAndJoins();
+        boolean paired = javaThreads && pairConcreteLocks();
+        if (!paired) encodeIntervals();
+        encodeReleasesAndJoins(paired);
         var members = new ArrayList<BooleanFormula>();
         for (ThreadTrace thread : threads) {
             // Every selected member needs a pending wait on another selected member (or itself).
@@ -202,6 +203,45 @@ final class PrefixEncoding {
         }
     }
 
+    /**
+     * On unconditional Java traces, the expander already collapsed re-entry.
+     * Match each release to its unique acquisition by lock, not by stack order
+     * (explicit locks may be released out of order). Reject the fast path
+     * before asserting anything if the input needs symbolic pairing.
+     */
+    private boolean pairConcreteLocks() throws InterruptedException {
+        var releases = new IdentityHashMap<Occurrence, Occurrence>();
+        for (var thread : threads) {
+            var open = new HashMap<Integer, Occurrence>();
+            for (var e : thread.events) {
+                var kind = e.event.kind();
+                if (kind != REQUIRE && kind != RELEASE) continue;
+                if (e.event.guard() != Expr.ONE || e.event.arg().op() != Expr.Op.CONST) return false;
+                int key = e.event.arg().value();
+                if (kind == REQUIRE) {
+                    if (open.put(key, e) != null) return false;
+                } else {
+                    var acquire = open.remove(key);
+                    if (acquire == null) return false;
+                    releases.put(acquire, e);
+                }
+            }
+        }
+        var byLock = new HashMap<Integer, List<Occurrence>>();
+        for (var a : locks) {
+            shutdown.shutdownIfNecessary();
+            var r = releases.get(a);
+            a.end = r == null ? horizon : b.ifThenElse(r.done, r.time, horizon);
+            a.held = r == null ? a.done : b.and(a.done, b.not(r.done));
+            var earlier = byLock.computeIfAbsent(a.event.arg().value(), k -> new ArrayList<>());
+            for (var other : earlier) {
+                if (other.event.tid() != a.event.tid()) conflict(a, other, b.makeTrue());
+            }
+            earlier.add(a);
+        }
+        return true;
+    }
+
     private void encodeIntervals() throws InterruptedException {
         // Reverse selection picks the first completed release of the same lock in this
         // thread. Disjointness below ensures two acquisitions cannot claim one release.
@@ -225,12 +265,16 @@ final class PrefixEncoding {
                 var other = locks.get(j);
                 var same = ints.equal(a.event.arg(), other.event.arg());
                 if (b.isFalse(same)) continue;
-                var disjoint = b.or(z.lessThan(a.end, other.time), z.lessThan(other.end, a.time));
-                prover.addConstraint(b.implication(b.and(a.done, other.done, same), disjoint));
-                waitOnLock(a, other, same);
-                waitOnLock(other, a, same);
+                conflict(a, other, same);
             }
         }
+    }
+
+    private void conflict(Occurrence a, Occurrence other, BooleanFormula same) throws InterruptedException {
+        var disjoint = b.or(z.lessThan(a.end, other.time), z.lessThan(other.end, a.time));
+        prover.addConstraint(b.implication(b.and(a.done, other.done, same), disjoint));
+        waitOnLock(a, other, same);
+        waitOnLock(other, a, same);
     }
 
     private void waitOnLock(Occurrence request, Occurrence owner, BooleanFormula same) {
@@ -238,18 +282,19 @@ final class PrefixEncoding {
                 threads.get(owner.event.tid()).member));
     }
 
-    private void encodeReleasesAndJoins() throws InterruptedException {
+    private void encodeReleasesAndJoins(boolean paired) throws InterruptedException {
         for (ThreadTrace thread : threads) {
             for (Occurrence e : thread.events) {
                 shutdown.shutdownIfNecessary();
-                if (e.event.kind() == RELEASE) {
+                // A paired release can only be reached after its acquisition.
+                if (e.event.kind() == RELEASE && !paired) {
                     var matches = new ArrayList<BooleanFormula>();
                     var holds = new ArrayList<BooleanFormula>();
                     for (Occurrence a : thread.events) {
                         if (a == e) break;
                         if (a.event.kind() != REQUIRE) continue;
                         var same = ints.equal(a.event.arg(), e.event.arg());
-                        if (memory != null && b.isFalse(same)) continue;
+                        if (b.isFalse(same)) continue;
                         // A completed time is unique within this thread. The
                         // interval already selects releases of the same lock.
                         matches.add(b.and(a.done, z.equal(a.end, e.time)));
@@ -265,7 +310,7 @@ final class PrefixEncoding {
                     }
                     var valid = new ArrayList<BooleanFormula>();
                     var complete = new ArrayList<BooleanFormula>();
-                    for (int child = firstJoinTarget; child < threads.size(); child++) {
+                    for (int child = javaThreads ? 0 : 1; child < threads.size(); child++) {
                         var target = threads.get(child);
                         var same = ints.equal(e.event.arg(), Expr.constant(child));
                         if (b.isFalse(same)) continue;

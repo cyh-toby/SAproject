@@ -7,6 +7,7 @@ import deadlock.model.Candidate;
 import deadlock.model.Event;
 import deadlock.model.Expr;
 import deadlock.model.Program;
+import deadlock.smt.SolverBatch;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -120,7 +121,8 @@ class JavaBenchmarkTest {
         var classes = compile(files);
         var issues = new ArrayList<String>();
         var names = new TreeSet<String>();
-        try (var out = Files.newBufferedWriter(output().resolve(group + ".tsv"))) {
+        try (var batch = SolverBatch.open();
+             var out = Files.newBufferedWriter(output().resolve(group + ".tsv"))) {
             out.write(HEADER);
             for (String file : List.of("cases.tsv", "fixed.tsv")) {
                 boolean fixed = file.equals("fixed.tsv");
@@ -172,7 +174,8 @@ class JavaBenchmarkTest {
         }
         var classes = compile(sources);
         var issues = new ArrayList<String>();
-        try (var out = Files.newBufferedWriter(output.resolve("generated.tsv"))) {
+        try (var batch = SolverBatch.open();
+             var out = Files.newBufferedWriter(output.resolve("generated.tsv"))) {
             out.write(HEADER);
             int count = 0;
             for (var c : scenarios) {

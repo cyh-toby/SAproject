@@ -126,6 +126,8 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 
 ## 基准与验证
 
+在同一 JVM 内连续调用 `Analyzer.analyze` 或 `Analyzer.analyzeShared` 时，可将调用循环放入 `try (var batch = deadlock.smt.SolverBatch.open()) { ... }`。原生 Java 基准已采用这种方式。每次分析仍独立创建求解器、断言和超时计时器。批处理只在当前线程短期复用 Z3 公式上下文，退出时释放。单独运行命令无需设置。
+
 [原生 Java 基准](benchmarks/README.md)包含手写正反例、从 JaConTeBe 提取的锁协议、自动生成的线程交错和循环边界实验。全部使用 Java 的线程和锁。可以先尝试[同一对象重入后持锁等待](benchmarks/java/CounterReentry.java)及其[解锁后再等待的对照](benchmarks/java/CounterRelease.java)。
 
 ```powershell
@@ -154,6 +156,7 @@ python -B benchmarks/summarize.py --loops raw
 | [SharedMemory](analyzer/src/main/java/deadlock/smt/SharedMemory.java) 和 [SharedReplay](analyzer/src/main/java/deadlock/replay/SharedReplay.java) | 编码最近写入与数组别名，独立重建共享内存与读值来源 |
 | [Main](analyzer/src/main/java/deadlock/Main.java) 与 [Analyzer](analyzer/src/main/java/deadlock/Analyzer.java) | 命令行与分析流程，判定三种结果 |
 | [frontend.taie](analyzer/src/main/java/deadlock/frontend/taie/) | 构建 World、提取正常 CFG、识别原语与循环体入口，转换为独立指令 |
+| [DeadlockWorldBuilder](analyzer/src/main/java/pascal/taie/frontend/java/DeadlockWorldBuilder.java) | 独立命令分析编译目录时按需读取当前 JDK 的类信息，课程式 `-a` 入口沿用 Tai-e 的完整 World |
 | [model](analyzer/src/main/java/deadlock/model/) | 程序、符号表达式、事件、线程实例、界限和候选见证 |
 | [expand](analyzer/src/main/java/deadlock/expand/) 与 [symbolic](analyzer/src/main/java/deadlock/symbolic/) | 局部变量活性、有界展开、分支合并和线程实例化 |
 | [smt](analyzer/src/main/java/deadlock/smt/) | JavaSMT 和 Z3 编码连续前缀、持锁区间及循环等待，解码候选见证 |

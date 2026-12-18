@@ -46,6 +46,7 @@ public record SharedGraph(EventGraph graph, int readSlots, Map<Integer, Location
      * the front end has already emitted its side effects and exception guards.
      */
     public SharedGraph slice() {
+        if (locations.isEmpty()) return this;
         var work = new ArrayDeque<Expr>();
         var seen = Collections.newSetFromMap(new IdentityHashMap<Expr, Boolean>());
         var live = new HashSet<Integer>();
