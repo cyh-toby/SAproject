@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 1280 680" role="img" aria-labelledby="title desc">
+  <title id="title">共享版多解决 15 个入口，两版原有结论一致</title>
+  <desc id="desc">146 个公开入口中，轻量版解决 87 个，共享版解决 102 个。独立对照的 80 个入口中，JPF 与共享版共同解决 72 个且二元结论一致，各自另解决 4 个。</desc>
+  <style>text{font:22px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#173649}.title{font-weight:700;font-size:32px}.label{font-weight:700;font-size:24px}.big{font-weight:700;font-size:34px}.white{fill:white;font-size:25px;font-weight:700}.sub{fill:#506475;font-size:20px}</style>
+  <rect width="1280" height="680" fill="white" rx="12"/>
+  <text class="title" x="50" y="56">146 个公开入口中，共享版多给出 15 个明确结论</text>
+  <text class="sub" x="50" y="100">普通循环总预算 12，调用深度 4 至 10，单次限时 30 秒。明确结论包括阳性和界内未发现。</text>
+  <rect x="188" y="140" width="876" height="74" rx="7" fill="#eaf0f4"/>
+  <rect x="188" y="140" width="522" height="74" rx="7" fill="#295f9f"/>
+  <rect x="188" y="244" width="876" height="74" rx="7" fill="#eaf0f4"/>
+  <rect x="188" y="244" width="612" height="74" rx="7" fill="#087266"/>
+  <text x="50" y="186" class="label">轻量版</text>
+  <text x="50" y="290" class="label">共享版</text>
+  <g text-anchor="middle">
+    <text x="449" y="186" class="white">87　明确</text><text x="887" y="186" class="label">59　未知</text>
+    <text x="494" y="290" class="white">102　明确</text><text x="932" y="290" class="label">44　未知</text>
+    <text class="big" x="1150" y="189">59.6%</text><text class="big" x="1150" y="293">69.9%</text>
+  </g>
+  <path d="M50 357H1230" stroke="#c5d1da" stroke-width="2"/>
+  <text class="title" x="50" y="416">其中 80 个与 JPF 默认搜索做了对照</text>
+  <rect x="50" y="448" width="548" height="132" rx="10" fill="#e1f4ef"/>
+  <rect x="614" y="448" width="300" height="132" rx="10" fill="#e9f1fc"/>
+  <rect x="930" y="448" width="300" height="132" rx="10" fill="#faf0e1"/>
+  <g text-anchor="middle">
+    <text x="324" y="504" class="big" style="fill:#09695a">72 项共同确定</text>
+    <text x="324" y="548">38 项死锁，34 项未发现，判定一致</text>
+    <text x="764" y="504" class="big" style="fill:#24558a">4 项</text>
+    <text x="764" y="548">仅共享版确定</text>
+    <text x="1080" y="504" class="big" style="fill:#865015">4 项</text>
+    <text x="1080" y="548">仅 JPF 确定</text>
+  </g>
+  <text class="sub" x="50" y="635">对照时将等待环和全局阻塞合并为死锁。共同确定项的一致率不能推广到全部 146 个入口。</text>
+</svg>

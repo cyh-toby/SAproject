@@ -1,5 +1,7 @@
 # SAproject · Java 有界死锁分析
 
+[演讲准备与现场演示](docs/talk/README.md) · [两版架构](docs/talk/architecture.md) · [实验结果与适用范围](docs/talk/experiments.md)
+
 这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。给定普通 Java 源码或类文件，SMT 搜索**一组入口参数和一段线程调度**，使至少一组线程形成循环等待。共享版还搜索由等待通知引起的全局阻塞。目标程序不需要引入项目的类或标记函数，分析时不会启动目标程序。
 
 | Java 分析 | Tai-e | 单文件命令 | 适用场景 |

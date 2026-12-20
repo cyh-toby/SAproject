@@ -1,0 +1,13 @@
+Java 17.0.20.1+1
+input=12 one waiter 500/500 (main=0, second=500)
+input=13 all threads finished 500/500
+JPF 6964d9b27065a778b988ebf619e8c66b9a797ec5
+input=12 verdict=DEADLOCK states=5
+AUDIT wait monitor=516 caller=0 currentChoice=0 waitingAfter=[0]
+AUDIT wait monitor=516 caller=1 currentChoice=1 waitingAfter=[0, 1]
+AUDIT notify monitor=516 caller=2 currentChoice=2 waitingAfter=[0, 1]
+input=13 verdict=DEADLOCK states=5
+AUDIT wait monitor=516 caller=0 currentChoice=0 waitingAfter=[0]
+AUDIT wait monitor=516 caller=1 currentChoice=1 waitingAfter=[0, 1]
+AUDIT notify monitor=516 caller=2 currentChoice=2 waitingAfter=[0, 1]
+AUDIT notify monitor=516 caller=2 currentChoice=2 waitingAfter=[0, 1]

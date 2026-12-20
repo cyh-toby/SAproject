@@ -106,8 +106,11 @@ tasks.withType<Test>().configureEach {
     })
     systemProperty("benchmarks.dir", rootProject.file("benchmarks").absolutePath)
     inputs.dir(rootProject.file("benchmarks/shared"))
-    if (name == "test") inputs.dir(rootProject.file("benchmarks/heap"))
-    if (name == "test") inputs.dir(rootProject.file("benchmarks/wait"))
+    if (name == "test") {
+        for (suite in listOf("heap", "wait", "paired", "protocols", "routing")) {
+            inputs.dir(rootProject.file("benchmarks/$suite"))
+        }
+    }
     systemProperty("shared.dir", rootProject.file("benchmarks/shared").absolutePath)
     if (name != "benchmark") systemProperty("subjects.dir", subjectClasses.get().asFile.absolutePath)
     inputs.dir(file("src/test/pku"))

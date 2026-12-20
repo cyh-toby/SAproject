@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 678" width="1280" height="678" role="img" aria-labelledby="title desc">
+  <title id="title">ReadyJoin 的一条死锁调度</title>
+  <desc id="desc">输入 17 和 18 时主线程持有 gate，启动工作线程并写 ready。工作线程读到 true 后请求 gate，主线程又在等它退出。</desc>
+  <defs>
+    <marker id="flow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#077565"/></marker>
+    <marker id="wait" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3a32"/></marker>
+    <style>text{font-family:'Microsoft YaHei','Noto Sans CJK SC',sans-serif;font-size:23px;fill:#18364c}.title{font-weight:700;font-size:32px}.tick{font-size:21px;fill:#53697a}.head{font-size:24px;fill:white;font-weight:700}.tag{font-size:19px;fill:#077565}.red{font-size:21px;fill:#a43029;font-weight:700}</style>
+  </defs>
+  <rect width="1280" height="678" fill="white" rx="10"/>
+  <text x="48" y="57" class="title">ReadyJoin　一次共享读取如何让两个线程互等</text>
+  <rect x="933" y="19" width="298" height="54" rx="27" fill="#e3f4ee"/>
+  <text x="1082" y="54" text-anchor="middle" style="font-weight:700;fill:#096a5c">x = 17　　y = 18</text>
+  <rect x="126" y="98" width="456" height="58" rx="8" fill="#255eaa"/>
+  <rect x="775" y="98" width="456" height="58" rx="8" fill="#087266"/>
+  <g text-anchor="middle">
+    <text x="354" y="136" class="head">T0　主线程</text><text x="1003" y="136" class="head">T1　工作线程</text>
+    <path d="M354 156V493 M1003 156V493" stroke="#bfccd5" stroke-width="3" stroke-dasharray="7 6"/>
+    <text class="tick" x="65" y="208">−4</text><text class="tick" x="65" y="284">−3</text>
+    <text class="tick" x="65" y="360">−2</text><text class="tick" x="65" y="436">−1</text>
+    <g fill="#e9f1fc"><rect x="126" y="173" width="456" height="52" rx="7"/><rect x="126" y="249" width="456" height="52" rx="7"/><rect x="126" y="325" width="456" height="52" rx="7"/></g>
+    <text x="354" y="208">取得 gate</text><text x="354" y="284">启动 T1</text>
+    <text x="354" y="360">写入 ready = true</text>
+    <rect x="775" y="401" width="456" height="52" rx="7" fill="#e1f4ef"/>
+    <text x="1003" y="436">读到 true，且 y = 18</text>
+    <path d="M583 351H665Q679 351 679 365V413Q679 427 693 427H768" fill="none" stroke="#077565" stroke-width="3" marker-end="url(#flow)"/>
+    <text x="746" y="384" class="tag">读取来源</text>
+    <path d="M126 473H1231" stroke="#a43029" stroke-width="2" stroke-dasharray="8 7"/>
+    <text class="red" x="66" y="523">H</text>
+    <rect x="126" y="493" width="456" height="88" rx="8" fill="#fbeae7"/><rect x="775" y="493" width="456" height="88" rx="8" fill="#fbeae7"/>
+    <text x="354" y="528" class="red">join(T1)</text><text x="354" y="560">等待 T1 结束，仍持有 gate</text>
+    <text x="1003" y="528" class="red">申请 gate</text><text x="1003" y="560">等待 T0 释放 gate</text>
+    <path d="M767 555H597" stroke="#ae3a32" stroke-width="3" marker-end="url(#wait)" fill="none"/>
+    <path d="M590 520H760" stroke="#ae3a32" stroke-width="3" marker-end="url(#wait)"/>
+  </g>
+  <text x="48" y="637" style="font-size:22px;fill:#40586b">把写入移到 join 之后，工作线程只能读到初值 false，等待环随之消失。</text>
+</svg>

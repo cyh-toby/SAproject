@@ -1,0 +1,108 @@
+"""Recompute talk figures from the tables in the repository and optionally a fresh Gradle run."""
+import argparse
+import csv
+import statistics
+import xml.etree.ElementTree as ET
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BENCH = ROOT / "benchmarks"
+PUBLIC = BENCH / "results" / "cli-1929f9d"
+BUILD = ROOT / "analyzer/build"
+CYCLE, STOP, CLEAR = "DEADLOCK", "GLOBAL_BLOCKED", "NO_DEADLOCK_WITHIN_BOUNDS"
+
+
+def read(path):
+    with path.open(encoding="utf-8-sig") as stream:
+        return list(csv.DictReader(stream, delimiter="," if path.suffix == ".csv" else "\t"))
+
+
+def check(condition, label):
+    if not condition:
+        raise ValueError("Check failed: " + label)
+
+
+def public():
+    rows = read(PUBLIC / "cases.csv")
+    check(len(rows) == len({r["id"] for r in rows}) == 146, "entry count")
+    by_id = {r["id"]: r for r in rows}
+    core = [r for r in rows if r["group"] == "核心并发"]
+    check(len(core) == 40, "core")
+    tested = [r for r in rows if r["jpf"] != "-"]
+    labeled = [r for r in tested if r["jpf"] in (CYCLE, CLEAR)]
+    check(len(tested) == 80 and len(labeled) == 76, "JPF coverage")
+    check(Counter(r["jpf"] for r in core) == {CYCLE: 34, CLEAR: 6}, "core labels")
+    for mode in ("light", "shared"):
+        counts = Counter(r[mode] for r in rows)
+        concluded = [r for r in labeled if r[mode] != "UNKNOWN"]
+        check(all((r[mode] == CLEAR) == (r["jpf"] == CLEAR) for r in concluded), mode + " overlap")
+        check(all(r[mode + "_replay"] == "True" for r in rows if r[mode] in (CYCLE, STOP)), mode + " replay")
+        check(all(r[mode] == r["jpf"] for r in core), mode + " core")
+        check([r["id"] for r in core if r[mode + "_default"] != r["jpf"]] == ["cal-TestDeadlock6"],
+              mode + " default")
+        print(mode, dict(counts), "overlap", len(concluded), "out of", len(labeled))
+    check(all(r["light"] == "UNKNOWN" or r["light"] == r["shared"] for r in rows), "retained verdicts")
+    check(sum(r["shared"] != r["light"] for r in rows) == 15, "new conclusions")
+    diffs = {r["id"] for r in core if (r["igoodlock"] == "CANDIDATE") != (r["jpf"] == CYCLE)}
+    check(diffs == {"jd-serial", "jd-arrayJoin", "jd-joinSelf", "jd-lockJoin"}, "candidate discrepancies")
+    paired = read(PUBLIC / "paired.tsv")
+    check(len(paired) == len({(r["id"], r["tool"]) for r in paired}) == 144, "timing records")
+    for r in paired:
+        base = by_id[r["id"]]
+        check(r["verdict"] == base[r["tool"]] and r["wall_ms"] == base[r["tool"] + "_serial_ms"], r["id"])
+    for mode in ("jpf", "light", "shared"):
+        values = [float(r[mode + "_serial_ms"]) / 1000 for r in core]
+        print(f"core {mode}: median {statistics.median(values):.3f}s, sum {sum(values):.3f}s")
+
+
+def differential(fresh):
+    seen, mismatches, total = set(), [], 0
+    for suite in ("results", "shared", "heap", "wait", "paired", "paired-shared", "protocols", "routing"):
+        rows = read(BENCH / "jpf" / (suite + ".tsv"))
+        if fresh:
+            folder = "jpf" if suite == "results" else "jpf-" + suite
+            check(rows == read(BUILD / "benchmarks" / folder / "results.tsv"), suite + " new vs stored")
+        total += len(rows)
+        for r in rows:
+            key = (r["class"], r["inputs"])
+            seen.add(key)
+            check(r["taie"] == r["expected"], str(key))
+            expected_jpf = CYCLE if r["expected"] == STOP else r["expected"]
+            agree = expected_jpf == r["jpf"]
+            check(str(agree).lower() == r["match"], str(key))
+            if not agree:
+                mismatches.append((key, r["jpf"], r["taie"]))
+    print("JPF comparisons", total, "unique inputs", len(seen), "disagreements", mismatches)
+    # Audit the published discrepancy, without changing compare.py's strict exit status.
+    check(mismatches == [(("TwinWake", "13"), CYCLE, CLEAR)], "published JPF difference changed")
+    check(total == 318 and len(seen) == 292, "JPF counts")
+
+
+def regression():
+    reports = [ET.parse(f).getroot() for f in (BUILD / "test-results/test").glob("TEST-*.xml")]
+    check(all(not int(r.get(k, "0")) for r in reports for k in ("failures", "errors", "skipped")), "JUnit")
+    sizes = {r.get("name").split(".")[-1]: int(r.get("tests")) for r in reports}
+    check((sizes["PairedCorrectnessTest"], sizes["ProtocolCorrectnessTest"], sizes["VersionedRouteTest"])
+          == (132, 24, 6), "new JUnit cases")
+    print("JUnit", sum(int(r.get("tests")) for r in reports))
+    total = 0
+    for folder in ("java", "shared-regression", "shared"):
+        names = ("shared", "array") if folder == "shared" else ("java", "jacontebe", "generated")
+        for name in names:
+            rows = read(BUILD / "benchmarks" / folder / (name + ".tsv"))
+            check(all(r["expected"] == r["actual"] and r["verified"] == "true" for r in rows), name)
+            total += len(rows)
+    check(total == 5558, "standard corpus size")
+    print("Checked regression queries", total)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", action="store_true", help="Also verify the default Gradle test and benchmark outputs")
+    parser.add_argument("--jpf", action="store_true", help="Compare all eight fresh JPF tables with stored results")
+    args = parser.parse_args()
+    public()
+    differential(args.jpf)
+    if args.build:
+        regression()

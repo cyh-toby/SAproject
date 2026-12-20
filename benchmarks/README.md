@@ -1,5 +1,7 @@
 # 原生 Java 死锁基准
 
+[新增正确性测试](../docs/talk/experiments.md)涵盖[双参数输入与成对反例](paired/README.md)、[多轮通知协议](protocols/README.md)和[版本号与对象引用的联合取值](routing/README.md)。三组合计 17 个普通 Java 程序、337 次分析。另见 [JPF 复核及保留的分歧](jpf/README.md)和[公开基准逐项数据](results/cli-1929f9d/README.md)。
+
 [等待与通知专项](wait/README.md)用共享版检查 16 个原生 Java 程序，包括通知丢失、单播选错等待者、广播、醒后复查、重入和重新取锁成环。另有 [JPF 对照](jpf/wait.tsv)与[外部程序实测](wait/EXTERNAL.md)。
 
 [共享堆专项](heap/README.md)覆盖 16 个标准 Java 入口，检查实例字段、非静态数组、引用替换和动态分派。[全局共享变量专项](shared/README.md)包括手写正反例、标量读写的调度穷举、全局数组下标与别名的 JVM 对照，以及对原生 Java 基准的完整回归。两组都使用 `-a deadlock-shared` 或 `analyze --shared`。下文默认运行轻量版。

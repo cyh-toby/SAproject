@@ -31,6 +31,25 @@
 
 [16 个等待与通知程序](../wait/README.md)各测两个具体参数，[32/32 次结果](wait.tsv)都与预期相符。JPF 给出 8 次死锁和 24 次正常完成。在这批程序上，8 次死锁分别对应共享版 5 次 `GLOBAL_BLOCKED` 和 3 次 `DEADLOCK`。脚本分别校验两种标签，只有在与 JPF 对照时合并。对一般程序，JPF 的全局停顿和分析器的局部锁环可以不同。
 
+## 新增的正确性对照
+
+| 样例 | 分析模式 | 判定一致 / 定值查询 | 结果表 |
+|---|---|---:|---|
+| [双参数与成对反例](../paired/README.md) | 轻量版 | 26 / 26 | [轻量](paired.tsv) |
+| 同一组双参数反例 | 共享版 | 26 / 26 | [共享](paired-shared.tsv) |
+| [多轮监视器协议](../protocols/README.md) | 共享版 | 15 / 16 | [协议](protocols.tsv) |
+| [版本与引用的联合取值](../routing/README.md) | 共享版 | 120 / 120 | [路由](routing.tsv) |
+
+新增 162 个不同的程序和输入组合，形成 188 次比较。计入前四组的 130 次比较，总共 292 个不同组合、318 次比较，317 次一致。这里没有计入上游公开基准。符号输入和部分固定参数的正确性还由各测试自己的数学推导和枚举检查。
+
+### 为什么保留 TwinWake 的分歧
+
+[TwinWake](../protocols/TwinWake.java) 让两名线程在同一监视器上先后进入等待，第三名线程持锁连续发出通知。根据 [JLS §17.2.2](https://docs.oracle.com/javase/specs/jls/se17/html/jls-17.html#jls-17.2.2)，每次单播必须从非空等待集中选中并移除一名线程。在两次通知之间，已移出的线程不能重新取得锁。输入 12 仅通知一次，预期剩一人。输入 13 通知两次，预期无人等待。
+
+[只读监听器](NotifyAudit.java)记录到[固定版本的 JPF](https://github.com/javapathfinder/jpf-core/tree/6964d9b27065a778b988ebf619e8c66b9a797ec5)在两个输入上都保留了两名等待者。检查[多等待者分支](https://github.com/javapathfinder/jpf-core/blob/6964d9b27065a778b988ebf619e8c66b9a797ec5/src/main/gov/nasa/jpf/vm/ElementInfo.java#L1860-L1912)时可以看到，该分支使用当前线程选择器的选择。实测两次通知时它都指向正在发出通知的 T2，而等待者是 T0、T1。该版本[先调用通知逻辑，再尝试设置调度选择点](https://github.com/javapathfinder/jpf-core/blob/6964d9b27065a778b988ebf619e8c66b9a797ec5/src/peers/gov/nasa/jpf/vm/JPF_java_lang_Object.java#L155-L173)。这解释了本次执行中等待集没有缩小的现象。
+
+因此，12 的**二元判定相同，但终态不同**。13 的二元判定也不同。保留原程序、清单与原始 `false` 行，[复核记录](notify-audit.txt)包含两个输入的等待集轨迹及[真实 JVM 采样](TwinWakeAudit.java)。后者在记录观察结果之后才中断并回收残留线程。观察 500 轮均符合规范推导，不能由此证明所有 Java 程序的正确性。
+
 ## 如何运行
 
 在仓库根目录执行下列命令。实测环境为 Windows x64、Temurin 17.0.20.1+1、Python 3 和 Git。请将同一套较新的 JDK 17 的 `java` 和 `javac` 放在 PATH 前面。JPF 使用 JDK 内部接口，在本机旧版 JDK 17.0.4.1 上因缺少 `JavaSecurityPropertiesAccess` 无法编译。
@@ -52,6 +71,16 @@ python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --wait
 ```
 
 第二条命令读取 [heap/fixed.tsv](../heap/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-heap/`。第三条读取 [wait/fixed.tsv](../wait/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-wait/`。
+
+新增四次比较可以分别执行。协议组会因上述 1 个已复核分歧返回非零状态，脚本没有豁免任何不一致。最后一条独立记录通知轨迹，运行原始 `TwinWake` 的两个输入，并在独立 JVM 中设置超时。
+
+```powershell
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --paired
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --paired-shared
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --routing --timeout 650
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --protocols
+python -B benchmarks/jpf/audit_notify.py --jpf build/jpf-java17
+```
 
 ## 判定方法和边界
 
