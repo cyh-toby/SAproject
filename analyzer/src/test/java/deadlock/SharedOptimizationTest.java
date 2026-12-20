@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.tools.ToolProvider;
 import java.io.IOException;
@@ -296,15 +298,18 @@ class SharedOptimizationTest {
         assertEquals(7, r.graph().threadCount());
     }
 
-    @Test
-    void checkReferenceChoicesAgainstEntryRestrictionsBeforeCreatingThreads() {
+    @ParameterizedTest
+    @ValueSource(ints = {4, 7})
+    void checkReferenceChoicesAgainstEntryRestrictionsBeforeCreatingThreads(int budget) {
         var p = TaiEFrontend.loadShared(classes, "optim.Ring", 1);
-        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 15_000);
+        var r = Analyzer.analyzeShared(p, new Bounds(4, budget, 3, 16), Map.of(), 15_000);
         assertEquals(DEADLOCK, r.status(), r.reason());
-        assertEquals(List.of(2), r.witness().inputs());
-        // The global budget permits one launch for n=1, two for n=2,
-        // one for n=3. Each launch has only one feasible right fork.
-        assertTrue(r.graph().threadCount() <= 5, "Potential threads: " + r.graph().threadCount());
+        int size = r.witness().inputs().get(0);
+        assertTrue(size >= 2 && 2 * size <= budget);
+        assertEquals(size, r.witness().cycle().size());
+        // n allocations leave at most budget - n launches, each with one feasible right fork.
+        int limit = 1 + IntStream.range(1, budget).map(n -> Math.min(n, budget - n)).sum();
+        assertTrue(r.graph().threadCount() <= limit, "Potential threads: " + r.graph().threadCount());
     }
 
     @Test

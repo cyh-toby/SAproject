@@ -116,7 +116,7 @@ public final class JavaLoopBenchmark {
                 for (int x : INPUTS) {
                     events.clear();
                     method.invoke(null, x);
-                    for (int budget = 0; budget <= 6; budget++) {
+                    for (int budget = 0; budget <= Bounds.DEFAULT_MAX_ITERATIONS; budget++) {
                         var bounds = new Bounds(4, budget, 3, 16);
                         String expected = bounded(events, budget);
                         var label = expected.contains("J") ? DEADLOCK : NO_DEADLOCK_WITHIN_BOUNDS;
@@ -125,7 +125,7 @@ public final class JavaLoopBenchmark {
                         boolean unknown = fixed.contains("?");
                         boolean match = fixed.equals(symbolic) && (expected.equals(fixed) || (unknown && !marked));
                         String actual = "-";
-                        if (mode.equals("all") || (mode.equals("default") && budget == 4)) {
+                        if (mode.equals("all") || (mode.equals("default") && budget == Bounds.DEFAULT_MAX_ITERATIONS)) {
                             var result = Analyzer.analyze(program, bounds, Map.of(0, x), 5_000);
                             actual = result.status().name();
                             match &= result.status() == (unknown ? UNKNOWN : label);

@@ -121,6 +121,6 @@ synchronized (gate) {
 | `NO_DEADLOCK_WITHIN_BOUNDS` | 本次输入域、展开界限和所支持语义内没有找到目标状态，不能推广到无界执行 |
 | `UNKNOWN` | 存在未解决的语义缺口、资源限制、超时或重放失败，不能判安全 |
 
-[默认界限](../../analyzer/src/main/java/deadlock/model/Bounds.java)为普通调用深度 4、所有线程合计进入普通循环体 4 次、线程创建深度 3、总线程数 16。实验调整过界限时，应与默认值分开报告。[命令行](../../analyzer/src/main/java/deadlock/CommandDeadline.java)默认给整次分析 30 秒，超时终止工作 JVM。模型面向无数据竞争的程序，排除外部中断、定时唤醒和虚假唤醒。当前覆盖 Java 监视器的等待通知，未覆盖 `Condition.await/signal` 等全部并发库行为。
+[默认界限](../../analyzer/src/main/java/deadlock/model/Bounds.java)为普通调用深度 4、所有线程合计进入普通循环体 7 次、线程创建深度 3、总线程数 16。实验调整过界限时，应与默认值分开报告。[命令行](../../analyzer/src/main/java/deadlock/CommandDeadline.java)默认给整次分析 30 秒，超时终止工作 JVM。模型面向无数据竞争的程序，排除外部中断、定时唤醒和虚假唤醒。当前覆盖 Java 监视器的等待通知，未覆盖 `Condition.await/signal` 等全部并发库行为。
 
 复核示例可查[轻量入口测试](../../analyzer/src/test/java/pku/DeadlockAnalysisTest.java)、[共享入口与定值测试](../../analyzer/src/test/java/pku/SharedDeadlockAnalysisTest.java)和[独立 JPF 定值对照](../../benchmarks/jpf/README.md)。

@@ -91,9 +91,10 @@ def compare_schedules(out, extra):
 
 
 def compare_loops(out, modes):
+    default_budget = 7
     table = []
     for mode in modes:
-        todo = {(f"p{i}", x, b) for i in range(371) for x in range(-3, 7) for b in range(7)}
+        todo = {(f"p{i}", x, b) for i in range(371) for x in range(-3, 7) for b in range(default_budget + 1)}
         counts = Counter()
         for row in read(BUILD / f"java-loops-{mode}-default/results.tsv"):
             key = row["method"], int(row["x"]), int(row["budget"])
@@ -105,7 +106,7 @@ def compare_loops(out, modes):
             counts[row["comparison"]] += 1
             expected = DEAD if "J" in row["jvm"] else CLEAR
             check(row["expected"] == expected, key)
-            if key[2] == 4:
+            if key[2] == default_budget:
                 check(row["actual"] == (expected if same else GAP), key)
                 counts[row["actual"]] += 1
             else:

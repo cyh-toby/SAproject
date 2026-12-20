@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AnalyzerTest {
     private static final Path CLASSES = Path.of(System.getProperty("subjects.dir"));
+    private static final Bounds FOUR_ITERATIONS = new Bounds(4, 4, 3, 16);
 
     private static Program program(String method) {
         return TaiEFrontend.load(CLASSES, "<Scenarios: void " + method + "(int)>");
@@ -46,7 +47,7 @@ class AnalyzerTest {
         }
         var bytes = new ByteArrayOutputStream();
         Report.print(new PrintStream(bytes), demo.entry(), DEFAULT, Map.of(), result);
-        for (String detail : List.of("replay OK", "MAX_THREADS=16", "MAX_TOTAL_LOOP_ITERATIONS=4",
+        for (String detail : List.of("replay OK", "MAX_THREADS=16", "MAX_TOTAL_LOOP_ITERATIONS=7",
                 "T0 --join--> T1 --lock 1--> T0", "worker(int)", "acquired at")) {
             assertTrue(bytes.toString().contains(detail), bytes::toString);
         }
@@ -68,13 +69,22 @@ class AnalyzerTest {
             "shortLoop,0,true", "shortLoop,1,false"
     })
     void boundsAndControlFlow(String name, int x, boolean possible) {
-        var result = fixed(name, x, DEFAULT);
+        var result = fixed(name, x, FOUR_ITERATIONS);
         assertEquals(possible ? DEADLOCK : NO_DEADLOCK_WITHIN_BOUNDS, result.status(), result.reason());
         if (possible) assertEquals(List.of(x), result.witness().inputs());
         if (name.equals("createTwice")) {
             assertEquals(3, result.graph().threadCount());
             assertEquals(2, result.witness().cycle().size());
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"combined,4", "sequential,5", "breaking,6", "postTest,7"})
+    void defaultAllowsSevenEntriesButNotEight(String name, int x) {
+        var exact = fixed(name, x, DEFAULT);
+        assertEquals(DEADLOCK, exact.status(), exact.reason());
+        assertEquals(7, exact.witness().prefix().stream().filter(s -> s.kind() == ITER).count());
+        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, fixed(name, x + 1, DEFAULT).status());
     }
 
     @ParameterizedTest
@@ -88,7 +98,7 @@ class AnalyzerTest {
 
     @Test
     void onlyGlobalLoopBudgetChanges() {
-        var small = fixed("combined", 2, DEFAULT);
+        var small = fixed("combined", 2, FOUR_ITERATIONS);
         assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, small.status());
         assertEquals(5, small.graph().events().stream().filter(e -> e.kind() == ITER).count());
         var larger = fixed("combined", 2, new Bounds(4, 5, 3, 16));
@@ -111,7 +121,7 @@ class AnalyzerTest {
         assertEquals(2, merged.graph().threadCount());
         assertEquals(UNKNOWN, fixed("createTwice", 0, small).status());
         for (var cut : List.of(fixed("tree", 4, DEFAULT), fixed("depth", 1, DEFAULT),
-                fixed("sequential", 3, DEFAULT))) {
+                fixed("sequential", 6, DEFAULT))) {
             assertTrue(cut.graph().events().stream().anyMatch(e -> e.kind() == CUT && !e.unknown()));
         }
     }

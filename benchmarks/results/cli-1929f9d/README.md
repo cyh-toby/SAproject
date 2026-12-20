@@ -2,7 +2,7 @@
 
 [逐项判定与来源](cases.csv) · [串行测量](paired.tsv) · [耗时统计](timing.csv) · [首条轨迹上的 iGoodlock 候选](igoodlock.tsv) · [实验解读](../../../docs/talk/experiments.md)
 
-各表以 `id` 关联。`light`、`shared` 记录主实验，`light_default`、`shared_default` 记录默认展开界限复查。空白或短横线表示未测或不适用。默认复查覆盖 40 个核心并发入口、8 个等待通知入口和 4 个压力入口，保留同一个零参数输入，只将普通循环总预算与调用深度都换回 4。`custom_jpf_prior` 仅供核对历史定制搜索。
+各表以 `id` 关联。`light`、`shared` 记录主实验，`light_default`、`shared_default` 记录当时的默认展开界限复查。当前版本的[默认预算 7 复测](../default-7.tsv)覆盖相同的 146 个入口，按 `id` 关联。空白或短横线表示未测或不适用。旧默认复查覆盖 40 个核心并发入口、8 个等待通知入口和 4 个压力入口，保留同一个零参数输入，只将普通循环总预算与调用深度都换回 4。`custom_jpf_prior` 仅供核对历史定制搜索。
 
 ## 复测对象
 

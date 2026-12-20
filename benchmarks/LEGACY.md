@@ -140,7 +140,7 @@ $classes = 'analyzer\build\classes\java\subjects'
 & $cli analyze $classes '<Scenarios: void mutable(int)>'
 ```
 
-也可以直接使用 Gradle。以下例子中，父子线程分别进入循环体 3 次和 2 次。将全局预算从默认的 4 提升到 5，才可见混合等待环。
+也可以直接使用 Gradle。以下例子中，父子线程分别进入循环体 3 次和 2 次。全局预算至少为 5 才可见混合等待环。当前默认预算 7 足够。
 
 ```powershell
 .\gradlew.bat :analyzer:run --args="analyze analyzer/build/classes/java/subjects '<Scenarios: void combined(int)>' --input 0=2 --max-iterations 5"

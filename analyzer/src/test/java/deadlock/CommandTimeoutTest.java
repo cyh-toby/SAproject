@@ -127,10 +127,29 @@ class CommandTimeoutTest {
     @Test
     void completedWorkerPublishesOneReplayedWitness() throws Exception {
         String report = run(45, "analyze", SOURCE, "--shared", "--timeout-ms", "30000");
+        assertTrue(report.contains("MAX_TOTAL_LOOP_ITERATIONS=7 "), report);
         assertEquals(1, report.lines().filter(s -> s.startsWith("DEADLOCK  <AccountSignal:")).count(), report);
         assertTrue(report.lines().anyMatch(s -> s.equals("Input values: 73")), report);
         assertTrue(report.contains("replay OK"), report);
         assertEquals(1, report.lines().filter(s -> s.startsWith("Cycle: ")).count(), report);
         assertFalse(report.contains("UNKNOWN"), report);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"deadlock", "deadlock-shared"})
+    void courseLauncherReachesTheSeventhEntryByDefault(String analysis) throws Exception {
+        Files.writeString(work.resolve("Seven.java"), """
+                public class Seven {
+                    public static void main(String[] args) throws InterruptedException {
+                        int i = 0;
+                        while (i < 2) i++;
+                        while (i < 7) i++;
+                        Thread.currentThread().join();
+                    }
+                }
+                """);
+        String report = run(45, "-cp", work.toString(), "-m", "Seven", "-a", analysis);
+        assertTrue(report.contains("MAX_TOTAL_LOOP_ITERATIONS=7 "), report);
+        assertTrue(report.contains("DEADLOCK  <Seven:") && report.contains("replay OK"), report);
     }
 }

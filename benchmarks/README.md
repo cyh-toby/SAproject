@@ -1,6 +1,6 @@
 # 原生 Java 死锁基准
 
-[新增正确性测试](../docs/talk/experiments.md)涵盖[双参数输入与成对反例](paired/README.md)、[多轮通知协议](protocols/README.md)和[版本号与对象引用的联合取值](routing/README.md)。三组合计 17 个普通 Java 程序、337 次分析。另见 [JPF 复核及保留的分歧](jpf/README.md)和[公开基准逐项数据](results/cli-1929f9d/README.md)。
+[新增正确性测试](../docs/talk/experiments.md)涵盖[双参数输入与成对反例](paired/README.md)、[多轮通知协议](protocols/README.md)和[版本号与对象引用的联合取值](routing/README.md)。三组合计 17 个普通 Java 程序、337 次分析。另见 [JPF 复核及保留的分歧](jpf/README.md)、[默认预算 7 的复测](results/default-7.tsv)和[公开基准来源](results/cli-1929f9d/README.md)。
 
 [等待与通知专项](wait/README.md)用共享版检查 16 个原生 Java 程序，包括通知丢失、单播选错等待者、广播、醒后复查、重入和重新取锁成环。另有 [JPF 对照](jpf/wait.tsv)与[外部程序实测](wait/EXTERNAL.md)。
 
@@ -44,7 +44,7 @@ python -B benchmarks/summarize.py
 
 ## 调度与输入结果
 
-2026-12-17 在 Windows、JDK 17、课程版 Tai-e 和 Z3 上复测。调用深度 4、所有线程合计循环入体 4 次、线程深度 3、线程总数上限 16，调度查询每次限时 10 秒。下表按入口查询和额外固定输入查询分别统计。
+2026-12-20 在 Windows、JDK 17、课程版 Tai-e 和 Z3 上复测。调用深度 4、所有线程合计循环入体 7 次、线程深度 3、线程总数上限 16，调度查询每次限时 10 秒。下表按入口查询和额外固定输入查询分别统计。
 
 | 来源 | 入口数 | 入口有环 | 入口无环 | 定值有环 | 定值无环 |
 |---|---:|---:|---:|---:|---:|
@@ -73,7 +73,7 @@ python -B benchmarks/summarize.py
 
 ## 循环边界实验
 
-[循环驱动](loops/JavaLoopBenchmark.java)将 371 个模板分别代入 10 个整数、7 档预算。被测源码用真实的监视器和 `Thread.currentThread().join()` 检查能否到达自等待。另编译一份仅用于参考的程序，在 JVM 中记录入体、加锁、释放和到达等待点的顺序，不执行会挂起的自等待。只比较入体和同步事件，单独的调度实验负责验证交错。
+[循环驱动](loops/JavaLoopBenchmark.java)将 371 个模板分别代入 10 个整数、0 至 7 共 8 档预算。被测源码用真实的监视器和 `Thread.currentThread().join()` 检查能否到达自等待。另编译一份仅用于参考的程序，在 JVM 中记录入体、加锁、释放和到达等待点的顺序，不执行会挂起的自等待。只比较入体和同步事件，单独的调度实验负责验证交错。
 
 ```powershell
 .\gradlew.bat :analyzer:loopBenchmark
@@ -81,12 +81,12 @@ python -B benchmarks/summarize.py
 python -B benchmarks/summarize.py --loops raw marked
 ```
 
-[实测结果](results/java-loops.tsv)中，两种模式都在全部 25,970 个点比较固定输入和符号路径的事件轨迹，默认仅在预算 4 的 3,710 个点调用 SMT。
+[实测结果](results/java-loops.tsv)中，两种模式都在全部 29,680 个点比较固定输入和符号路径的事件轨迹，默认仅在预算 7 的 3,710 个点调用 SMT。
 
 | 方式 | 轨迹完全一致 | 轨迹未知 | SMT 有环 | SMT 无环 | SMT 未知 |
 |---|---:|---:|---:|---:|---:|
-| 纯字节码 | 22,610 | 3,360 | 2,726 | 504 | 480 |
-| 源码循环标记 | 25,970 | 0 | 3,046 | 664 | 0 |
+| 纯字节码 | 25,840 | 3,840 | 2,996 | 234 | 480 |
+| 源码循环标记 | 29,680 | 0 | 3,450 | 260 | 0 |
 
 某些短路和嵌套循环会产生相同字节码。可选的 [MarkLoops](loops/MarkLoops.java) 在编译副本中标记入体位置，保留原始 Java 文件和同步操作。默认使用纯字节码。可选 `-PloopMode=none` 只比较轨迹，`-PloopMode=all` 对每个测试点求解。结果存放在 `analyzer/build/benchmarks/java-loops-<方式>-<模式>/`。
 

@@ -23,6 +23,38 @@ def check(condition, label):
         raise ValueError("Check failed: " + label)
 
 
+def default_results(by_id):
+    rows = read(BENCH / "results/default-7.tsv")
+    check(len(rows) == len(by_id) and {r["id"] for r in rows} == by_id.keys(), "default entry IDs")
+    check([(r["id"], r["timeout"]) for r in rows if r["timeout"] != "-"] == [
+        ("cal-src-Philo", "shared")], "default timeouts")
+    for mode, overlap in (("light", 62), ("shared", 72)):
+        counts = Counter(r[mode] for r in rows)
+        expected = {CYCLE: 35, CLEAR: 52, "UNKNOWN": 59} if mode == "light" else {
+            CYCLE: 35, STOP: 6, CLEAR: 61, "UNKNOWN": 44}
+        check(counts == expected, mode + " default counts")
+        common, changed = 0, set()
+        for r in rows:
+            base = by_id[r["id"]]
+            verdict = r[mode]
+            check((int(r[mode + "_ring"]) > 0) == (verdict == CYCLE), r["id"])
+            check(r[mode + "_replay"] == ("True" if verdict in (CYCLE, STOP) else "-"), r["id"])
+            if base["group"] == "核心并发":
+                check(verdict == base["jpf"], mode + " core " + r["id"])
+            if base["jpf"] in (CYCLE, CLEAR) and verdict != "UNKNOWN":
+                check((verdict == CLEAR) == (base["jpf"] == CLEAR), r["id"])
+                common += 1
+            if verdict != base[mode]:
+                check(base[mode] == CYCLE and verdict == CLEAR, r["id"])
+                changed.add(r["id"])
+        check(common == overlap, mode + " default overlap")
+        check(changed == {"jd-simple", "jd-standalone", "jd-dynamic", "jpf-example-DiningPhil"},
+              mode + " default vs expanded")
+        print(mode, "budget 7", dict(counts), "core 40/40, JPF overlap", common)
+    check(all((int(r["shared_blocked"]) > 0) == (r["shared"] == STOP) for r in rows), "blockage")
+    check(all(r["light"] == "UNKNOWN" or r["light"] == r["shared"] for r in rows), "default retained")
+
+
 def public():
     rows = read(PUBLIC / "cases.csv")
     check(len(rows) == len({r["id"] for r in rows}) == 146, "entry count")
@@ -33,6 +65,7 @@ def public():
     labeled = [r for r in tested if r["jpf"] in (CYCLE, CLEAR)]
     check(len(tested) == 80 and len(labeled) == 76, "JPF coverage")
     check(Counter(r["jpf"] for r in core) == {CYCLE: 34, CLEAR: 6}, "core labels")
+    default_results(by_id)
     for mode in ("light", "shared"):
         counts = Counter(r[mode] for r in rows)
         concluded = [r for r in labeled if r[mode] != "UNKNOWN"]
@@ -40,8 +73,8 @@ def public():
         check(all(r[mode + "_replay"] == "True" for r in rows if r[mode] in (CYCLE, STOP)), mode + " replay")
         check(all(r[mode] == r["jpf"] for r in core), mode + " core")
         check([r["id"] for r in core if r[mode + "_default"] != r["jpf"]] == ["cal-TestDeadlock6"],
-              mode + " default")
-        print(mode, dict(counts), "overlap", len(concluded), "out of", len(labeled))
+              mode + " historical budget 4")
+        print(mode, "budget 12", dict(counts), "overlap", len(concluded), "out of", len(labeled))
     check(all(r["light"] == "UNKNOWN" or r["light"] == r["shared"] for r in rows), "retained verdicts")
     check(sum(r["shared"] != r["light"] for r in rows) == 15, "new conclusions")
     diffs = {r["id"] for r in core if (r["igoodlock"] == "CANDIDATE") != (r["jpf"] == CYCLE)}

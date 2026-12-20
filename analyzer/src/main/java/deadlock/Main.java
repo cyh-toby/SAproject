@@ -83,7 +83,7 @@ public final class Main {
                          description = "Number of symbolic main(String[]) arguments. -1 for automatic discovery.") int argCount,
                  @Option(names = "--max-call-depth", defaultValue = "4", paramLabel = "N",
                          description = "Nested ordinary calls per thread.") int callDepth,
-                 @Option(names = "--max-iterations", defaultValue = "4", paramLabel = "N",
+                 @Option(names = "--max-iterations", defaultValue = "" + Bounds.DEFAULT_MAX_ITERATIONS, paramLabel = "N",
                          description = "Total ordinary loop entries. In shared mode, pure wait loops deepen separately.") int iterations,
                  @Option(names = "--max-thread-depth", defaultValue = "3", paramLabel = "N",
                          description = "Creation depth, starting at zero.") int threadDepth,

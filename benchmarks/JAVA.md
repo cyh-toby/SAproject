@@ -17,7 +17,7 @@
 ## 实验边界
 
 - 为保持与历史记录相同的测试条件，脚本对 14 个标准 `main(String[])` 显式指定 `arg-count:0`，其中 DiningPhil 使用默认六席。直接使用分析器时可以让参数保持符号化。startInside 沿用 [ThreadCrazyness.Test.m4](https://github.com/abelunibo/Java-Deadlocks/blob/a6a24359e7a337c870400dfa3a7bf000e399f062/ThreadCrazyness/src/deadlockExamples/Test.java) 静态入口。该类的 main 调用另一个涉及 wait/notify 的方法，不包含在这 15 次运行内。
-- 调用深度 4、线程深度 3、最多 16 个线程，统一设置全局循环预算 12，求解器会话限时 30 秒。DiningPhil 先用 6 次入体创建餐叉，再用 6 次启动线程。默认预算 4 无法看见全部工人。
+- 调用深度 4、线程深度 3、最多 16 个线程，统一设置全局循环预算 12，求解器会话限时 30 秒。DiningPhil 先用 6 次入体创建餐叉，再用 6 次启动线程。默认预算 7 无法看见全部工人。
 - 采用 [README 中的 Java 语义](../README.md#支持范围)，包括正常控制台输出、无异步中断和可确定对象身份。报告的环经过独立的并发事件重放，重放以静态前端展开的局部轨迹为依据。
 - [原生 Java 基准](README.md)另用独立穷举器检查生成程序，并用 JPF 对照手写程序的给定输入。本文的上游兼容性数据单独记录。
 
@@ -46,7 +46,7 @@ python -B benchmarks/probe.py --jd build/java-deadlocks --jpf build/jpf-core --l
 
 ## 从原版 DiningPhil 求出触发输入
 
-另做一项独立实验。对同一版本的 `DiningPhil.java` 只指定有一个命令行参数，让程序通过 `Integer.parseInt(args[0])` 读取哲学家人数。采用默认全局循环预算 4，SMT 求得 **`args[0]=2`**。两次入体分配餐叉，另两次创建线程。两个线程可以各自持有左叉并等待对方的叉，报告给出两线程等待环且重放通过。固定输入为 1 时只有一个线程，两次进入同一个监视器可重入，结果为界内无环。固定为 2 时再次得到两线程环。
+另做一项独立实验。对同一版本的 `DiningPhil.java` 只指定有一个命令行参数，让程序通过 `Integer.parseInt(args[0])` 读取哲学家人数。显式采用历史全局循环预算 4，SMT 求得 **`args[0]=2`**。两次入体分配餐叉，另两次创建线程。两个线程可以各自持有左叉并等待对方的叉，报告给出两线程等待环且重放通过。固定输入为 1 时只有一个线程，两次进入同一个监视器可重入，结果为界内无环。固定为 2 时再次得到两线程环。
 
 使用前面克隆的仓库，从指定提交中单独取出源文件即可复现。
 
@@ -56,10 +56,10 @@ Expand-Archive build/dining.zip build/dining -Force
 .\gradlew.bat installDist
 $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
 $file = 'build/dining/src/examples/DiningPhil.java'
-& $cli analyze $file --arg-count 1
-& $cli analyze $file --arg-count 1 --input 0=1
-& $cli analyze $file --arg-count 1 --input 0=2
-& $cli analyze $file --shared --arg-count 1
+& $cli analyze $file --max-iterations 4 --arg-count 1
+& $cli analyze $file --max-iterations 4 --arg-count 1 --input 0=1
+& $cli analyze $file --max-iterations 4 --arg-count 1 --input 0=2
+& $cli analyze $file --shared --max-iterations 4 --arg-count 1
 ```
 
-共享版同样求得 `args[0]=2`。它将线程启动前的标量赋值传播到建表循环和取叉下标，对引用数组的各个候选下标增量检查可行性。在默认循环预算下，这个例子从 35 个潜在线程、309 个事件缩减为 5 个潜在线程、68 个事件。潜在线程包含互斥分支，见证中只有两个哲学家进入等待环。
+共享版同样求得 `args[0]=2`。它将线程启动前的标量赋值传播到建表循环和取叉下标，对引用数组的各个候选下标增量检查可行性。在循环预算 4 下，这个例子从 35 个潜在线程、309 个事件缩减为 5 个潜在线程、68 个事件。潜在线程包含互斥分支，见证中只有两个哲学家进入等待环。

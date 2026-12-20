@@ -5,7 +5,7 @@
     entry: null
     arg-count: -1
     max-call-depth: 4
-    max-iterations: 4
+    max-iterations: 7
     max-thread-depth: 3
     max-threads: 16
     timeout-ms: 30000
@@ -17,7 +17,7 @@
     entry: null
     arg-count: -1
     max-call-depth: 4
-    max-iterations: 4
+    max-iterations: 7
     max-thread-depth: 3
     max-threads: 16
     timeout-ms: 30000

@@ -1,23 +1,33 @@
 # 实验结果与可支持的结论
 
-**共享版在 146 个公开入口上多解决了 15 项，代价是要联合求解更多共享读写和调度约束。** 在 40 个有限并发程序上，扩大普通循环预算后，两版都与 JPF 一致。端到端耗时通常是 JPF 更短。下面按实验问题拆开给出证据。
+**共享版在 146 个公开入口上多解决了 15 项，代价是要联合求解更多共享读写和调度约束。** 在 40 个有限并发程序上，两版按照当前默认界限均与 JPF 一致。端到端耗时通常是 JPF 更短。下面按实验问题拆开给出证据。
 
 ![公开入口覆盖情况与 JPF 对照](figures/coverage.svg)
 
 ## 1　公开程序能分析多少
 
-使用 [1929f9d](https://github.com/cyh-toby/SAproject/tree/1929f9d9f03be2d87255d98ac0d2de71342f7130) 的端到端实测。本轮没有改变求解器、分析语义或运行时入口。每项运行 30 秒上限，普通循环总预算 12，调用深度按程序取 4、8 或 10，最多 16 个线程，线程创建深度 3。默认展开界限的复查另列。见[逐项数据](../../benchmarks/results/cli-1929f9d/cases.csv)和[方法与源码版本](../../benchmarks/results/cli-1929f9d/README.md)。
+上图和下表使用[新版默认配置的逐项结果](../../benchmarks/results/default-7.tsv)。两版分别重跑 146 个入口，沿用[原始字节码与参数个数](../../benchmarks/results/cli-1929f9d/cases.csv)。命令行未指定展开界限和时限，默认普通循环总预算 7、调用深度 4、线程创建深度 3、最多 16 个线程、每项 30 秒。与 JPF 和 iGoodlock 的比较复用[已归档的对照结果](../../benchmarks/results/cli-1929f9d/README.md)。
 
 | 公开来源 | 原始 main | 轻量版明确 | 共享版明确 | 共享版等待环 | 全局阻塞 | 界内未发现 | 未知 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Java-Deadlocks | 54 | 35 | 36 | 26 | 1 | 9 | 18 |
+| Java-Deadlocks | 54 | 35 | 36 | 23 | 1 | 12 | 18 |
 | CalFuzzer tests | 54 | 38 | 44 | 9 | 0 | 35 | 10 |
 | CalFuzzer src | 15 | 3 | 8 | 0 | 3 | 5 | 7 |
 | UCLA Baseline | 13 | 8 | 10 | 3 | 1 | 6 | 3 |
-| JPF examples | 10 | 3 | 4 | 1 | 1 | 2 | 6 |
-| **合计** | **146** | **87** | **102** | **39** | **6** | **57** | **44** |
+| JPF examples | 10 | 3 | 4 | 0 | 1 | 3 | 6 |
+| **合计** | **146** | **87** | **102** | **35** | **6** | **61** | **44** |
 
-明确结论包括通过事件重放的阳性和支持范围内的界内阴性。轻量版为 39 环、48 项界内未发现、59 项未知。上述 87 项在共享版中保持一致。共享版把 6 项未知判为全局阻塞，把另 9 项判为界内未发现。明确结论占比从 59.6% 升至 69.9%，提高约 10.3 个百分点。
+明确结论包括通过事件重放的阳性和支持范围内的界内阴性。轻量版为 35 环、52 项界内未发现、59 项未知。上述 87 项在共享版中保持一致。共享版把 6 项未知判为全局阻塞，把另 9 项判为界内未发现。明确结论占比从 59.6% 升至 69.9%，提高约 10.3 个百分点。
+
+**改变界限后哪些结果会变？** 历史主实验使用循环预算 12、调用深度 4 至 10。与当前默认配置相比，两版各多找到 4 个环，其他 142 项判定相同。用新版在这 4 项上[分别调整循环预算和调用深度](../../benchmarks/results/default-7-checks.tsv)，两版的结果相同。
+
+| 程序 | 默认配置下的限制 | 只调整一项即可重放 | 等待环 |
+|---|---|---|---:|
+| SimpleWhile | 循环预算 | `--max-iterations 12` | 12 线程 |
+| DiningPhil | 循环预算 | `--max-iterations 12` | 6 线程 |
+| PhilosophersStandalone、PhilosophersDynamic | 递归调用深度 | `--max-call-depth 10`，循环预算仍为 7 | 各 10 线程 |
+
+后两项只将循环预算调到 12 时仍未发现环。表中给出已验证可行的配置，未对每项搜索最小值。
 
 **覆盖率与准确率要分开报告。** 分母是可编译并纳入清单的主入口，含同一项目的变体，亦有假设之外的程序。143 个入口按零参数分析，其余 3 个带参数入口两版均未决。因此符号输入反推的证据主要来自第 5 节的定向测试。等待通知专项的 5 个样例仅按 SC 压力测试解释，详见[逐例分类](../../benchmarks/wait/EXTERNAL.md)。
 
@@ -27,12 +37,13 @@
 
 | 工具与配置 | 34 个阳性中检出 | 6 个阴性中未报 | 相对 JPF 不同 | 未知 |
 |---|---:|---:|---:|---:|
-| 两版各自使用默认循环预算 4 | 33 | 6 | 1 | 0 |
+| 两版各自使用旧默认预算 4 | 33 | 6 | 1 | 0 |
+| 两版各自使用当前默认预算 7 | 34 | 6 | 0 | 0 |
 | 轻量版，预算 12 | 34 | 6 | 0 | 0 |
 | 共享版，预算 12 | 34 | 6 | 0 | 0 |
 | iGoodlock 的首轨迹候选 | 31 | 5 | 4 | 0 |
 
-**界限为何重要。** [TestDeadlock6](https://github.com/ksen007/calfuzzer/blob/4cab1bc162faf17e950027937071a3c19c318a9b/test/benchmarks/testcases/TestDeadlock6.java#L97-L121) 在启动任何工作线程前先循环 2 次、再循环 5 次初始化锁数组。默认预算只能走到初始化中间。因此两版在默认界限下与 JPF 一致 39/40。额外将共享版预算从 6 调到 7，即可找到四线程环。40/40 只适用于扩大界限的测试。
+**界限为何重要。** [TestDeadlock6](https://github.com/ksen007/calfuzzer/blob/4cab1bc162faf17e950027937071a3c19c318a9b/test/benchmarks/testcases/TestDeadlock6.java#L97-L121) 在启动任何工作线程前先循环 2 次、再循环 5 次初始化锁数组。两版在预算 6 下均未走完初始化，预算 7 即可找到并重放四线程环。项目据此把默认值从 4 调到 7，这组 40 项参与了参数选择。
 
 **为什么有 4 个候选分歧。** 复用 [CalFuzzer 的 iGoodlock 引擎](https://github.com/ksen007/calfuzzer/blob/4cab1bc162faf17e950027937071a3c19c318a9b/src/javato/activetesting/igoodlock/GoodlockDS.java)和重入过滤器，由本项目的 JPF 监听器提供首条轨迹。该适配仅采集监视器操作。其余 31 个纯监视器阳性都得到候选。此处没有运行 [DeadlockFuzzer 论文](https://people.eecs.berkeley.edu/~ksen/papers/deadlock.pdf)的主动调度确认阶段，不能将下面结果写成完整工具的误报率或漏报率。
 
@@ -48,16 +59,18 @@
 | 方法 | 阳性 | 阴性 | 未决 | 与 JPF 均有结论的项目中一致 |
 |---|---:|---:|---:|---:|
 | JPF 默认搜索 | 38 | 38 | 4 | 参照 |
-| 轻量版 | 38 | 28 | 14 | 62 / 62 |
-| 共享版 | 42 | 34 | 4 | 72 / 72 |
+| 轻量版，当前默认 | 35 | 31 | 14 | 62 / 62 |
+| 共享版，当前默认 | 39 | 37 | 4 | 72 / 72 |
+| 轻量版，预算 12 | 38 | 28 | 14 | 62 / 62 |
+| 共享版，预算 12 | 42 | 34 | 4 | 72 / 72 |
 
-- **仅两版给出结论的 4 项**为 Philosophers3、SimpleWhile、PhilosophersStandalone 和 PhilosophersDynamic。分别重放出 3、12、10、10 个线程的环。JPF 默认搜索 3 次内存不足、1 次超时。以前针对环形结构定制搜索次序后，JPF 也能复现全部 4 个环。这个观察依赖搜索策略和资源预算。换回默认展开界限后，两版仅在第一项看到环。
-- **仅 JPF 给出结论的 4 项**是两个 UCLA 反射入口、一个枚举初始化入口及 CalFuzzer Philo。共享版前三项缺少语义，Philo 在扩大界限后超时。JPF 对这 4 项均未报死锁。
-- **等待通知子组**有 8 个入口。轻量版全部未知。共享版与 JPF 一致 7 项，剩下 Philo 未决。4 个新增阳性为 ThreadCrazyness、Infinite、NestedMonitor、BoundedBuffer。默认展开界限未发现 BoundedBuffer 的阻塞，不能只展示扩大界限下的数字。
+- **JPF 默认搜索未决的 4 项**为 Philosophers3、SimpleWhile、PhilosophersStandalone 和 PhilosophersDynamic。扩大界限后两版分别重放出 3、12、10、10 个线程的环。JPF 默认搜索 3 次内存不足、1 次超时。以前针对环形结构定制搜索次序后，JPF 也能复现全部 4 个环。这个观察依赖搜索策略和资源预算。换回默认展开界限后，两版仅在第一项看到环。
+- **仅 JPF 给出结论的 4 项**是两个 UCLA 反射入口、一个枚举初始化入口及 CalFuzzer Philo。共享版前三项缺少语义，Philo 在批量复测中超时。JPF 对这 4 项均未报死锁。
+- **等待通知子组**有 8 个入口。轻量版全部未知。共享版与 JPF 一致 7 项，剩下 Philo 未决。4 个新增阳性为 ThreadCrazyness、Infinite、NestedMonitor、BoundedBuffer。旧默认预算 4 未发现 BoundedBuffer 的阻塞，当前默认预算 7 已能重放该阻塞。Philo 在旧预算下界内未发现，在当前默认预算的批量测试中达到 30 秒时限。单独复跑时分析用时 24.87 秒，界内未发现。主表保留批量运行的未知结果。
 
 ## 4　相同机器上谁更快
 
-Windows x64、Temurin 17.0.20.1+1，每 JVM 512 MiB 堆、C1 编译，`ActiveProcessorCount=2`。对核心 40 项及额外 8 个等待通知入口做独立串行复测，在各用例间轮换三种工具的次序。包含 JVM 启动、前端、求解、重放与退出。分析器用父进程监督工作 JVM。该轮只有一次测量，适合讲量级。[原始 144 条计时](../../benchmarks/results/cli-1929f9d/paired.tsv) · [分组统计](../../benchmarks/results/cli-1929f9d/timing.csv)
+下表沿用预算 12 的历史串行测量。Windows x64、Temurin 17.0.20.1+1，每 JVM 512 MiB 堆、C1 编译，`ActiveProcessorCount=2`。对核心 40 项及额外 8 个等待通知入口做独立串行复测，在各用例间轮换三种工具的次序。包含 JVM 启动、前端、求解、重放与退出。分析器用父进程监督工作 JVM。该轮只有一次测量，适合讲量级。[原始 144 条计时](../../benchmarks/results/cli-1929f9d/paired.tsv) · [分组统计](../../benchmarks/results/cli-1929f9d/timing.csv)
 
 | 核心组耗时 | JPF 默认搜索 | 轻量版 | 共享版 |
 |---|---:|---:|---:|
@@ -70,7 +83,7 @@ JPF 在 37/40 项上分别快于两版。两个有共同保护锁的阴性程序
 
 ## 5　怎样验证工具本身
 
-本轮增加 **17 个原生 Java 程序、337 次分析查询**。期望来自手工推导或独立穷举。任一状态不符、输入不满足约束、等待边错误或预期可判定时出现未知，均会使测试失败。
+本次重跑了 **17 个原生 Java 程序、337 次分析查询**。期望来自手工推导或独立穷举。任一状态不符、输入不满足约束、等待边错误或预期可判定时出现未知，均会使测试失败。
 
 | 新测试 | 版本 | 查询 | 等待环 | 全局阻塞 | 界内未见 |
 |---|---|---:|---:|---:|---:|
@@ -83,7 +96,7 @@ JPF 在 37/40 项上分别快于两版。两个有共同保护锁的阴性程序
 
 **独立 JPF 检查保留了一处分歧。** 自建测试中新增 188 次比较，187 次一致。复跑原来的 130 次，合计 318 次比较、292 个不同的程序和输入组合，317 次二元判定一致。[TwinWake(13)](../../benchmarks/protocols/TwinWake.java) 有两名等待者和连续两次通知。固定版 JPF 的[监听记录](../../benchmarks/jpf/notify-audit.txt)显示两次通知后等待集均未缩小。[Java 规范](https://docs.oracle.com/javase/specs/jls/se17/html/jls-17.html#jls-17.2.2)和实际 JVM 的 500 轮观测都支持共享版的判定。输入 12 时两边均判阻塞，等待人数仍有差别。详见[独立复核过程](../../benchmarks/jpf/README.md)。此处不推断其他 JPF 版本也有相同问题。
 
-**回归统计不能相加。** Gradle 的 `:analyzer:test` 运行 611 项 JUnit 测试，零失败、零跳过。其中包括新增的 162 项测试方法调用，内部共做 337 次分析。原生基准任务另核对 5,558 条查询，均符合预期。数目来自两版各 2,473 条原生 Java 回归、516 条共享标量查询和 96 条数组查询。JUnit、批量查询与 JPF 使用了部分相同的程序，不能把它们的数字相加后称为独立程序数。
+**回归统计不能相加。** Gradle 的 `:analyzer:test` 运行 618 项 JUnit 测试，零失败、零跳过。其中包括上述 162 项测试方法调用，内部共做 337 次分析。原生基准任务另核对 5,558 条查询，均符合预期。数目来自两版各 2,473 条原生 Java 回归、516 条共享标量查询和 96 条数组查询。JUnit、批量查询与 JPF 使用了部分相同的程序，不能把它们的数字相加后称为独立程序数。
 
 ## 复现
 
@@ -94,5 +107,13 @@ python -B docs/talk/check_results.py
 .\gradlew.bat :analyzer:build :analyzer:benchmark :analyzer:sharedRegression :analyzer:sharedBenchmark
 python -B docs/talk/check_results.py --build
 ```
+
+公开程序复测使用[原实验的字节码和 JVM 参数](../../benchmarks/results/cli-1929f9d/README.md)，用 `id` 关联原表的 `entry`、`argc` 和源码路径。每个入口独立启动进程，最多并发 3 项。用 `:analyzer:fatJar` 打包后运行下列命令，轻量版去掉末尾的 `--shared`。本次 JAR 的 SHA-256 为 `1e37d9e38f0ce6ba864ae9e72b552885fec5ff983ca92db74e4fa55f31233da8`。
+
+```text
+java -Xmx512m -XX:TieredStopAtLevel=1 -XX:ActiveProcessorCount=2 -Duser.language=en -Dfile.encoding=UTF-8 -Djava.library.path=analyzer/build/smt-native -jar analyzer/build/tai-e-deadlock.jar analyze <字节码目录> <entry> --arg-count <argc> --shared
+```
+
+默认结果表中的 `ring` 和 `blocked` 分别记录环长和全局阻塞时的存活线程数。`timeout` 标出超时的版本。界限复查表的 `analysis_ms` 是报告中的内部分析时长，未用于第 4 节的端到端速度比较。
 
 按 [JPF 复测说明](../../benchmarks/jpf/README.md)跑完八组后，可用 `python -B docs/talk/check_results.py --build --jpf` 与已保存的表格逐行核对。协议组的严格差分命令仍会公开报告不一致，复核脚本只检查存档能否重现。

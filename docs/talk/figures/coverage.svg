@@ -4,7 +4,7 @@
   <style>text{font:22px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#173649}.title{font-weight:700;font-size:32px}.label{font-weight:700;font-size:24px}.big{font-weight:700;font-size:34px}.white{fill:white;font-size:25px;font-weight:700}.sub{fill:#506475;font-size:20px}</style>
   <rect width="1280" height="680" fill="white" rx="12"/>
   <text class="title" x="50" y="56">146 个公开入口中，共享版多给出 15 个明确结论</text>
-  <text class="sub" x="50" y="100">普通循环总预算 12，调用深度 4 至 10，单次限时 30 秒。明确结论包括阳性和界内未发现。</text>
+  <text class="sub" x="50" y="100">默认普通循环总预算 7，调用深度 4，单次限时 30 秒。明确结论包括阳性和界内未发现。</text>
   <rect x="188" y="140" width="876" height="74" rx="7" fill="#eaf0f4"/>
   <rect x="188" y="140" width="522" height="74" rx="7" fill="#295f9f"/>
   <rect x="188" y="244" width="876" height="74" rx="7" fill="#eaf0f4"/>
