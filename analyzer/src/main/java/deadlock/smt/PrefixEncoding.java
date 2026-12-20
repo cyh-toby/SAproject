@@ -134,7 +134,7 @@ final class PrefixEncoding {
         if (memory != null) memory.encode();
         if (waitSets != null) waitSets.encode();
         boolean paired = javaThreads && pairConcreteLocks();
-        if (!paired && waitSets != null) paired = pairGuardedLocks();
+        if (!paired && (waitSets != null || (javaThreads && memory == null))) paired = pairGuardedLocks();
         if (!paired) encodeIntervals();
         encodeReleasesAndJoins(paired);
         var members = new ArrayList<BooleanFormula>();

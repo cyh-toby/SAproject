@@ -60,6 +60,10 @@ final class LightMemory {
         seen.clear();
     }
 
+    boolean hasConcurrentWrites() {
+        return !writers.isEmpty();
+    }
+
     void start(int child) {
         if (child != views.size()) throw new IllegalStateException("Unexpected child id");
         views.add(new HashMap<>(views.get(current.tid)));

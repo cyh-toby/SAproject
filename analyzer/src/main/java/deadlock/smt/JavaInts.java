@@ -29,6 +29,7 @@ final class JavaInts {
     private final BooleanFormulaManager bool;
     private final List<BitvectorFormula> inputs = new ArrayList<>();
     private final Map<Expr, BitvectorFormula> cache = new IdentityHashMap<>();
+    private Map<Expr, BooleanFormula> predicates;
     private final BitvectorFormula zero;
     private final BitvectorFormula one;
 
@@ -58,9 +59,10 @@ final class JavaInts {
         }
     }
 
-    // The prover retains the blocking formula. No later path reuses this path's IR expressions.
+    // Already asserted blockers remain in the prover.
     void clearExpressionCache() {
         cache.clear();
+        if (predicates != null) predicates.clear();
     }
 
     void dropReads(int arity) {
@@ -99,7 +101,41 @@ final class JavaInts {
         return model.evaluate(formulas.substitute(condition, defaults));
     }
 
+    void useBooleanGuards() {
+        if (predicates == null) predicates = new IdentityHashMap<>();
+    }
+
+    // For merged paths keep unions and intersections in Boolean logic. Avoid
+    // turning a large disjunction of predicates into a chain of 32-bit ITEs.
     BooleanFormula guard(Expr expr) throws InterruptedException {
+        if (predicates == null || expr.op() == Expr.Op.CONST) return nonzero(expr);
+        var work = new ArrayDeque<Expr>();
+        work.push(expr);
+        while (!work.isEmpty()) {
+            shutdown.shutdownIfNecessary();
+            var node = work.pop();
+            if (predicates.containsKey(node)) continue;
+            var op = node.op();
+            if (op != Expr.Op.LAND && op != Expr.Op.LOR && op != Expr.Op.NOT) {
+                predicates.put(node, nonzero(node));
+                continue;
+            }
+            var left = node.args().get(0);
+            var right = op == Expr.Op.NOT ? left : node.args().get(1);
+            var a = predicates.get(left);
+            var b = predicates.get(right);
+            if (a == null || b == null) {
+                work.push(node);
+                work.push(a == null ? left : right);
+            } else {
+                predicates.put(node, op == Expr.Op.NOT ? bool.not(a)
+                        : op == Expr.Op.LAND ? bool.and(a, b) : bool.or(a, b));
+            }
+        }
+        return predicates.get(expr);
+    }
+
+    private BooleanFormula nonzero(Expr expr) throws InterruptedException {
         return expr.op() == Expr.Op.CONST ? bool.makeBoolean(expr.value() != 0)
                 : bool.not(bv.equal(encode(expr), zero));
     }

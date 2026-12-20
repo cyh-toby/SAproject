@@ -13,7 +13,7 @@
   <rect x="48" y="205" width="574" height="213" rx="12" fill="#e9f1fc"/>
   <rect x="658" y="205" width="574" height="213" rx="12" fill="#e1f4ef"/>
   <text x="80" y="249" class="head" style="fill:#255eaa">轻量版　deadlock</text>
-  <text x="80" y="292">选择一组局部路径，保留分支条件</text>
+  <text x="80" y="292">按线程缓存路径，合并相容的事件序列</text>
   <text x="80" y="332">用快照和本线程更新计算读值</text>
   <text x="80" y="382" class="label">本轮无解时，继续检查剩余的输入区域</text>
   <text x="690" y="249" class="head" style="fill:#077565">共享版　deadlock-shared</text>

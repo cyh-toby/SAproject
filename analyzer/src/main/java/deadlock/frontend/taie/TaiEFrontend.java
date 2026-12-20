@@ -3,6 +3,7 @@ package deadlock.frontend.taie;
 import deadlock.model.Bounds;
 import deadlock.model.Program;
 import deadlock.model.SharedGraph;
+import deadlock.model.ThreadPaths;
 import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.cfg.CFG;
@@ -57,8 +58,8 @@ public final class TaiEFrontend {
         if (forceJava || JavaExpansion.accepts(entry)) {
             Path classes = root;
             var parameters = JavaParameters.of(entry, argCount);
-            return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed) ->
-                    expandJava(classes, signature, parameters, bounds, fixed, seed),
+            return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed, paths) ->
+                    expandJava(classes, signature, parameters, bounds, fixed, seed, paths),
                     (bounds, fixed, check) -> expandShared(classes, signature, parameters, bounds, fixed, check)));
         }
         if (methods == null) {
@@ -75,9 +76,10 @@ public final class TaiEFrontend {
     }
 
     private static synchronized Program.JavaPath expandJava(Path classes, String signature,
-            JavaParameters parameters, Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed) {
+            JavaParameters parameters, Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed,
+            ThreadPaths paths) {
         open(classes, signature);
-        return new JavaExpansion(appMethods, bounds, seed).build(appMethods.get(signature), parameters, fixed);
+        return new JavaExpansion(appMethods, bounds, seed).build(appMethods.get(signature), parameters, fixed, paths);
     }
 
     private static synchronized SharedGraph expandShared(Path classes, String signature,
@@ -99,9 +101,9 @@ public final class TaiEFrontend {
             throw new IllegalArgumentException("Expected a static application method " + signature);
         }
         var parameters = JavaParameters.of(entry, argCount);
-        return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed) -> {
+        return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed, paths) -> {
             if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
-            return new JavaExpansion(loaded, bounds, seed).build(entry, parameters, fixed);
+            return new JavaExpansion(loaded, bounds, seed).build(entry, parameters, fixed, paths);
         }, (bounds, fixed, check) -> {
             if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
             return new SharedExpansion(loaded, bounds, check).compile(entry, parameters, fixed);

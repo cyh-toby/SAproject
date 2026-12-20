@@ -58,6 +58,18 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
         JavaPath build(Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed);
     }
 
+    /** Optional, query-local thread path collection. Replay always uses the uncached entry. */
+    @FunctionalInterface
+    public interface LocalTraceBuilder extends TraceBuilder {
+        // A speculative extension may return null if the new seed cannot be composed safely.
+        JavaPath build(Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed, ThreadPaths paths);
+
+        @Override
+        default JavaPath build(Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed) {
+            return build(bounds, fixed, seed, null);
+        }
+    }
+
     public Program {
         methods = Map.copyOf(methods);
     }

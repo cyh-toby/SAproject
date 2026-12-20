@@ -14,16 +14,18 @@
 ```mermaid
 flowchart TD
     A["Java 源码或字节码"] --> B["Tai-e 的 IR 与控制流图<br/>建立入口符号、线程和对象身份"]
-    B --> L["轻量版 deadlock<br/>按输入条件划分路径"]
+    B --> L["轻量版 deadlock<br/>按线程探索并缓存局部路径"]
     B --> S["共享版 deadlock-shared<br/>保留带守卫的分支和共享读写"]
-    L --> P["JavaPath<br/>路径条件 + 线程事件序列"]
+    L --> P["JavaPath<br/>同线程路径取或，跨线程条件取与"]
     S --> G["SharedGraph<br/>切片后的事件、地址和读值变量"]
     P --> Z["JavaSMT / Z3<br/>选择输入和调度，检查等待关系"]
     G --> Z
     Z -->|有候选| R["用具体输入与调度重放<br/>核实等待边或全部阻塞位置"]
-    Z -->|当前查询未命中| C["检查剩余路径、等待重试和语义缺口"]
+    Z -->|轻量版未命中| C["保留可达的语义缺口，排除已检查的输入区域"]
+    Z -->|共享版未命中| W["检查纯等待循环深度和可达的语义缺口"]
     C -->|仍有输入| L
-    C -->|需要更深的等待循环| S
+    W -->|需要更深的等待循环| S
+    W -->|已查完或无法确定| O
     R --> O["分析报告"]
     C -->|已查完或无法确定| O
 ```
@@ -33,7 +35,7 @@ flowchart TD
 | 讲解要点 | 轻量版 | 共享版 |
 |---|---|---|
 | 命令入口 | `-a deadlock` 或 `analyze` | `-a deadlock-shared` 或 `analyze --shared` |
-| 分支如何处理 | 同一轮选择各线程的局部路径，保留联合路径条件 | 用条件表达式合并相容状态，保留备选事件的执行条件 |
+| 分支如何处理 | 按线程合并局部路径，无法独立复用时检查联合路径 | 用条件表达式合并相容状态，保留备选事件的执行条件 |
 | 共享读取 | 启动时的快照加自身更新，检查决策值是否可靠 | 将相关读取的值和来源与调度一起求解 |
 | 能查什么 | 监视器、显式锁与 `join` 构成的等待环 | 同样的环，另含通知后重新取锁成环、等待通知引起的全局阻塞 |
 | 主要代价 | 不同输入可能需要多轮展开，跨线程传值可能导致未知 | 需要约束更多读写来源、锁区间、别名和通知配对 |
@@ -57,8 +59,9 @@ flowchart TD
 两个条件必须对同一组输入成立。解得 **17、18**。此时主线程等工作线程退出，工作线程等主线程释放锁。
 
 1. 求解器从尚未覆盖的输入中取一个模型，[JavaDecisions](../../analyzer/src/main/java/deadlock/frontend/taie/JavaDecisions.java) 用它选择分支。记录的是沿途谓词，因此一次查询可以覆盖同一组分支决定下的许多输入。
-2. [JavaExpansion](../../analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 按线程生成局部事件序列。[SmtEncoder.solveJava](../../analyzer/src/main/java/deadlock/smt/SmtEncoder.java) 在路径条件下寻找可行调度。没有见证时排除已检查的输入区域，再处理剩余输入。发现语义缺口会保留未知原因。检查 1,024 个区域后若仍有未覆盖的输入，就返回 `UNKNOWN`。
-3. [LightMemory](../../analyzer/src/main/java/deadlock/frontend/taie/LightMemory.java) 跟踪读值如何传入后续运算。另一个线程可能改写该值，且该值用于分支、锁身份、下标等决策时，才在首次不可靠的使用点截断。分析还会尝试查找发生在相关写入之前的环。这个尝试只能支持阳性结论。
+2. [JavaExpansion](../../analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 按线程生成局部事件序列。在相同的线程创建上下文中，[ThreadPaths](../../analyzer/src/main/java/deadlock/model/ThreadPaths.java) 按线程实例缓存可复用的局部路径。比如线程 1 已发现条件 A、B，线程 2 已发现条件 C、D，调度求解时检查 `(A ∨ B) ∧ (C ∨ D)`。两个线程使用同一组参数，互斥的条件不能同时成立。
+3. [LocalPathSearch](../../analyzer/src/main/java/deadlock/smt/LocalPathSearch.java) 优先选择能让多个线程一起发现新路径的输入，必要时逐个线程补足。创建顺序发生变化、最后一次启动后分配新对象，或启动后存在字段和数组写入时，保留逐条联合路径检查。[SmtEncoder.solveJava](../../analyzer/src/main/java/deadlock/smt/SmtEncoder.java) 只在求解调度后排除已检查的输入区域。可达的语义缺口会保留未知原因。1,024 个种子用完后若仍有未覆盖输入，就返回 `UNKNOWN`。
+4. [LightMemory](../../analyzer/src/main/java/deadlock/frontend/taie/LightMemory.java) 跟踪读值如何传入后续运算。另一个线程可能改写该值，且该值用于分支、锁身份、下标等决策时，才在首次不可靠的使用点截断。分析还会尝试查找发生在相关写入之前的环。这个尝试只能支持阳性结论。
 
 ## 共享版 · 把读值和调度一起求解
 

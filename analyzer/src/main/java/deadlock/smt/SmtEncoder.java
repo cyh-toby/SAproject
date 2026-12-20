@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
 public final class SmtEncoder {
     private SmtEncoder() {}
 
-    private static final int MAX_JAVA_PATHS = 1024;
+    private static final int MAX_JAVA_SEEDS = 1024;
 
     /** An incomplete pure waiting loop calls for a deeper graph, never a negative verdict. */
     public record Result(Candidate candidate, String unknownReason, boolean deepenWaits) {
@@ -138,10 +138,12 @@ public final class SmtEncoder {
             String gap = null;
             EventGraph representative = null;
             EventGraph lastClear = null;
+            var local = !concrete && program.builder() instanceof Program.LocalTraceBuilder builder
+                    ? new LocalPathSearch(builder, bounds, fixed, ints, prover, bool, shutdown) : null;
             while ((paths == 0 && concrete) || !prover.isUnsat()) {
                 shutdown.shutdownIfNecessary();
-                if (paths >= MAX_JAVA_PATHS) {
-                    gap = "Symbolic Java path limit " + MAX_JAVA_PATHS + " reached with inputs remaining";
+                if (paths >= MAX_JAVA_SEEDS) {
+                    gap = "Symbolic Java seed limit " + MAX_JAVA_SEEDS + " reached with inputs remaining";
                     break;
                 }
                 List<Integer> seed;
@@ -152,10 +154,17 @@ public final class SmtEncoder {
                         seed = ints.decode(model);
                     }
                 }
-                long start = System.nanoTime();
-                var path = program.builder().build(bounds, fixed, seed);
-                expansion += System.nanoTime() - start;
-                paths++;
+                Program.JavaPath path;
+                if (local == null) {
+                    long start = System.nanoTime();
+                    path = program.builder().build(bounds, fixed, seed);
+                    expansion += System.nanoTime() - start;
+                    paths++;
+                } else {
+                    path = local.next(seed, MAX_JAVA_SEEDS);
+                    expansion = local.expansionNanos();
+                    paths = local.seeds();
+                }
                 var condition = ints.guard(path.guard());
                 if (!sameSchedule(lastClear, path.graph())) {
                     prover.push(condition);

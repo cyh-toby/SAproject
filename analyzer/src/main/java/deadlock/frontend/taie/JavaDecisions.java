@@ -25,6 +25,16 @@ class JavaDecisions {
         return guard;
     }
 
+    Expr takeGuard() {
+        Expr result = guard;
+        guard = ONE;
+        return result;
+    }
+
+    boolean matches(Expr condition) {
+        return condition.evaluate(seed, values) != 0;
+    }
+
     boolean test(Expr predicate) {
         if (predicate.op() == Op.CONST) return predicate.value() != 0;
         boolean taken = predicate.evaluate(seed, values) != 0;

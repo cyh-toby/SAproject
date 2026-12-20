@@ -107,7 +107,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("benchmarks.dir", rootProject.file("benchmarks").absolutePath)
     inputs.dir(rootProject.file("benchmarks/shared"))
     if (name == "test") {
-        for (suite in listOf("heap", "wait", "paired", "protocols", "routing")) {
+        for (suite in listOf("heap", "wait", "paired", "protocols", "routing", "paths")) {
             inputs.dir(rootProject.file("benchmarks/$suite"))
         }
     }

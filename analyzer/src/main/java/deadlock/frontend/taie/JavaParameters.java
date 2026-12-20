@@ -97,7 +97,7 @@ record JavaParameters(List<Input> inputs, Expr domain, int stringSlots, boolean 
         return new JavaParameters(List.copyOf(inputs), domain, count, variable);
     }
 
-    Program.JavaExpansion expansion(Program.TraceBuilder builder, Program.SharedBuilder shared) {
+    Program.JavaExpansion expansion(Program.LocalTraceBuilder builder, Program.SharedBuilder shared) {
         return new Program.JavaExpansion(inputs, domain, builder, shared);
     }
 

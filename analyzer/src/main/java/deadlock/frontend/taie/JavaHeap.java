@@ -70,6 +70,7 @@ final class JavaHeap {
     }
 
     private int next = 1;
+    int allocationCount() { return next - 1; }
     private final Map<Type, Ref> classes = new HashMap<>();
     private final Map<String, Ref> strings = new HashMap<>();
     private final Map<String, Ref> streams = new HashMap<>();

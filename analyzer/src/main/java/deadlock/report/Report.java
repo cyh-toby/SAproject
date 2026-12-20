@@ -44,13 +44,13 @@ public final class Report {
                     out.printf("Monitor waits: no interrupts, timeouts or spurious wakeups. Pure wait-loop depth=%d%n",
                             stats.waitDepth());
                 }
-            } else out.printf("Java symbolic paths checked=%d  inputs=%d%n", result.javaPaths(), graph.inputs().size());
+            } else out.printf("Java symbolic seeds checked=%d  inputs=%d%n", result.javaPaths(), graph.inputs().size());
             if (entry.endsWith(" main(java.lang.String[])>")) {
                 out.println(lengthIndex >= 0 ? "Symbolic args.length and decimal int arguments"
                         : "Decimal int argument count=" + graph.inputs().size());
             }
             if (result.javaPaths() > 1) out.println(result.witness() == null
-                    ? "Graph below describes one checked path." : "Graph below uses the witness input.");
+                    ? "Graph below describes one checked input region." : "Graph below uses the witness input.");
         }
         var events = graph.events();
         out.printf(Locale.ROOT, "Potential threads=%d  events=%d  ITE=%d  analysis=%.1fms  SMT=%.1fms%n",
