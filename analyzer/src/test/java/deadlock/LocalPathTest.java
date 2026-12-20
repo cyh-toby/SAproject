@@ -79,6 +79,12 @@ class LocalPathTest {
                         if (y == 8) extra.start();
                     }
                 }
+                class OptionalGrandchildren {
+                    public static void main(int x, int y) {
+                        new Thread(() -> { if (x == 1) new Thread(() -> {}).start(); }).start();
+                        new Thread(() -> { if (y == 1) new Thread(() -> {}).start(); }).start();
+                    }
+                }
                 class Budget {
                     static void worker(int n, Object a, Object b) {
                         if (n < 3) return;
@@ -144,17 +150,39 @@ class LocalPathTest {
     }
 
     @Test
-    void incompatibleExtensionCannotPolluteOldRows() {
+    void newWriterGuardsTheEarlierReadersDecision() {
         var p = TaiEFrontend.load(classes, "Changing").javaExpansion();
         var builder = (Program.LocalTraceBuilder) p.builder();
         var paths = new ThreadPaths();
         builder.build(DEFAULT, Map.of(), List.of(4, 0), paths);
         assertEquals(1, paths.samples());
-        // First worker can be reused. Second worker would invalidate its read.
-        assertNull(builder.build(DEFAULT, Map.of(), List.of(4, 6), paths));
-        assertEquals(1, paths.samples());
-        assertEquals(0, paths.merged().guard().evaluate(List.of(4, 6), new IdentityHashMap<>()));
+        // Neither seed has interference. The unseen combination (4,6) does.
+        assertNotNull(builder.build(DEFAULT, Map.of(), List.of(0, 6), paths));
+        assertEquals(2, paths.samples());
+        var cut = paths.merged().graph().events().stream().filter(e -> e.unknown()
+                && e.reason().contains("decision depends")).findFirst().orElseThrow();
+        assertEquals(1, cut.guard().evaluate(List.of(4, 6), new IdentityHashMap<>()));
+        assertEquals(0, cut.guard().evaluate(List.of(4, 0), new IdentityHashMap<>()));
         assertNotNull(builder.build(DEFAULT, Map.of(), List.of(4, 6)).beforeWrites());
+    }
+
+    @Test
+    void threadLimitCountsSimultaneouslySelectedChildren() {
+        var p = TaiEFrontend.load(classes, "OptionalGrandchildren");
+        var builder = (Program.LocalTraceBuilder) p.javaExpansion().builder();
+        var paths = new ThreadPaths();
+        var bounds = new Bounds(4, 7, 3, 4);
+        builder.build(bounds, Map.of(), List.of(1, 0), paths);
+        builder.build(bounds, Map.of(), List.of(0, 1), paths);
+        var region = paths.merged().guard();
+        for (var input : List.of(List.of(0, 1), List.of(1, 0), List.of(0, 0))) {
+            assertEquals(1, region.evaluate(input, new IdentityHashMap<>()));
+        }
+        assertEquals(0, region.evaluate(List.of(1, 1), new IdentityHashMap<>()));
+        var result = Analyzer.analyze(p, bounds);
+        assertEquals(UNKNOWN, result.status(), result.reason());
+        assertTrue(result.reason().contains("MAX_THREADS"), result.reason());
+        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, Analyzer.analyze(p, DEFAULT).status());
     }
 
     @Test

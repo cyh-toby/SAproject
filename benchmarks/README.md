@@ -1,6 +1,6 @@
 # 原生 Java 死锁基准
 
-[新增正确性测试](../docs/talk/experiments.md)涵盖[双参数输入与成对反例](paired/README.md)、[多轮通知协议](protocols/README.md)和[版本号与对象引用的联合取值](routing/README.md)。三组合计 17 个普通 Java 程序、337 次分析。另见 [JPF 复核及保留的分歧](jpf/README.md)、[默认预算 7 的复测](results/default-7.tsv)和[公开基准来源](results/cli-1929f9d/README.md)。
+[新增正确性测试](../docs/talk/experiments.md)涵盖[双参数输入与成对反例](paired/README.md)、[多轮通知协议](protocols/README.md)和[版本号与对象引用的联合取值](routing/README.md)。三组合计 17 个普通 Java 程序、337 次分析。另见 [JPF 复核及保留的分歧](jpf/README.md)、[新版默认预算 7 的复测](results/context-paths/cases.tsv)和[公开基准来源](results/cli-1929f9d/README.md)。
 
 [等待与通知专项](wait/README.md)用共享版检查 16 个原生 Java 程序，包括通知丢失、单播选错等待者、广播、醒后复查、重入和重新取锁成环。另有 [JPF 对照](jpf/wait.tsv)与[外部程序实测](wait/EXTERNAL.md)。
 
@@ -44,7 +44,7 @@ python -B benchmarks/summarize.py
 
 ## 调度与输入结果
 
-2026-12-20 在 Windows、JDK 17、课程版 Tai-e 和 Z3 上复测。调用深度 4、所有线程合计循环入体 7 次、线程深度 3、线程总数上限 16，调度查询每次限时 10 秒。下表按入口查询和额外固定输入查询分别统计。
+2026-12-21 在 Windows、JDK 17、课程版 Tai-e 和 Z3 上复测。调用深度 4、所有线程合计循环入体 7 次、线程深度 3、线程总数上限 16，调度查询每次限时 10 秒。下表按入口查询和额外固定输入查询分别统计。
 
 | 来源 | 入口数 | 入口有环 | 入口无环 | 定值有环 | 定值无环 |
 |---|---:|---:|---:|---:|---:|
@@ -73,7 +73,7 @@ python -B benchmarks/summarize.py
 
 ## 轻量版的线程路径组合
 
-[专项测试与新旧版本计时](paths/README.md)覆盖两个线程独立选择局部路径、共享输入约束和缓存失效。大型用例包含 10,000 种路径组合。
+[专项测试与新旧版本计时](paths/README.md)检查可选启动、创建顺序、嵌套线程、对象身份、带条件的共享读写以及未采样的路径组合。两类压力用例分别覆盖 10,000 种独立路径组合和 1,296 种含分配、堆写入及嵌套启动的组合。另见[默认配置与扩大界限的对比](../docs/talk/experiments.md)。
 
 ## 循环边界实验
 

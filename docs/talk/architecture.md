@@ -59,9 +59,11 @@ flowchart TD
 两个条件必须对同一组输入成立。解得 **17、18**。此时主线程等工作线程退出，工作线程等主线程释放锁。
 
 1. 求解器从尚未覆盖的输入中取一个模型，[JavaDecisions](../../analyzer/src/main/java/deadlock/frontend/taie/JavaDecisions.java) 用它选择分支。记录的是沿途谓词，因此一次查询可以覆盖同一组分支决定下的许多输入。
-2. [JavaExpansion](../../analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 按线程生成局部事件序列。在相同的线程创建上下文中，[ThreadPaths](../../analyzer/src/main/java/deadlock/model/ThreadPaths.java) 按线程实例缓存可复用的局部路径。比如线程 1 已发现条件 A、B，线程 2 已发现条件 C、D，调度求解时检查 `(A ∨ B) ∧ (C ∨ D)`。两个线程使用同一组参数，互斥的条件不能同时成立。
-3. [LocalPathSearch](../../analyzer/src/main/java/deadlock/smt/LocalPathSearch.java) 优先选择能让多个线程一起发现新路径的输入，必要时逐个线程补足。创建顺序发生变化、最后一次启动后分配新对象，或启动后存在字段和数组写入时，保留逐条联合路径检查。[SmtEncoder.solveJava](../../analyzer/src/main/java/deadlock/smt/SmtEncoder.java) 只在求解调度后排除已检查的输入区域。可达的语义缺口会保留未知原因。1,024 个种子用完后若仍有未覆盖输入，就返回 `UNKNOWN`。
+2. [JavaExpansion](../../analyzer/src/main/java/deadlock/frontend/taie/JavaExpansion.java) 按线程生成局部事件序列。[ThreadPaths](../../analyzer/src/main/java/deadlock/model/ThreadPaths.java) 按线程实例缓存可复用的局部路径。比如线程 1 已发现条件 A、B，线程 2 已发现条件 C、D，调度求解时检查 `(A ∨ B) ∧ (C ∨ D)`。两个线程使用同一组参数，互斥的条件不能同时成立。
+3. [LocalPathSearch](../../analyzer/src/main/java/deadlock/smt/LocalPathSearch.java) 优先选择能让多个线程一起发现新路径的输入，必要时逐个线程补足。[PathContext](../../analyzer/src/main/java/deadlock/model/PathContext.java) 按父线程、调用点、循环历史和创建语句区分线程与对象。可选线程只在创建它的路径上需要相应的局部轨迹。[SmtEncoder.solveJava](../../analyzer/src/main/java/deadlock/smt/SmtEncoder.java) 只在求解调度后排除已检查的输入区域。可达的语义缺口会保留未知原因。1,024 个种子用完后若仍有未覆盖输入，就返回 `UNKNOWN`。
 4. [LightMemory](../../analyzer/src/main/java/deadlock/frontend/taie/LightMemory.java) 跟踪读值如何传入后续运算。另一个线程可能改写该值，且该值用于分支、锁身份、下标等决策时，才在首次不可靠的使用点截断。分析还会尝试查找发生在相关写入之前的环。这个尝试只能支持阳性结论。
+
+**为什么缓存也要做跨路径检查？** 设子线程 A 仅在 `x=8` 时写字段，B 仅在 `y=7` 时用该字段决定是否取锁。先选 `(8,0)` 和 `(0,7)`，这两次都没有干扰。合并后的 `(8,7)` 却可能受影响。[PathEffects](../../analyzer/src/main/java/deadlock/model/PathEffects.java) 将写入、读取及使用点的条件合在一起，再排除不同地址、不同数组下标和已知的先后顺序。只有仍可能受影响的使用点会阻断后续事件。找到候选时，在具体输入下重建线程与对象映射，再核实锁和等待边。
 
 ## 共享版 · 把读值和调度一起求解
 

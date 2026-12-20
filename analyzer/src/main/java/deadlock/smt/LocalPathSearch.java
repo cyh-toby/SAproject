@@ -23,6 +23,7 @@ final class LocalPathSearch {
     private final BooleanFormulaManager bool;
     private final ShutdownNotifier shutdown;
     private ThreadPaths paths = new ThreadPaths();
+    private boolean reset;
     private int seeds;
     private long expansion;
 
@@ -38,6 +39,7 @@ final class LocalPathSearch {
     }
 
     int seeds() { return seeds; }
+    ThreadPaths replay() { return paths.samples() == 0 ? null : paths.forReplay(); }
     long expansionNanos() { return expansion; }
 
     private Program.JavaPath expand(List<Integer> seed) {
@@ -49,6 +51,10 @@ final class LocalPathSearch {
     }
 
     Program.JavaPath next(List<Integer> seed, int limit) throws Exception {
+        if (reset) {
+            paths = new ThreadPaths();
+            reset = false;
+        }
         var path = expand(seed);
         if (path == null) {
             // Incompatible with a previous batch. Rebuild without any cache hits.
@@ -56,15 +62,21 @@ final class LocalPathSearch {
             path = expand(seed);
         }
         // Check the first seed immediately to keep cheap witnesses cheap.
-        if (paths.samples() < 2) return path;
+        if (paths.samples() < 2) {
+            reset = paths.samples() == 0;
+            if (!reset) ints.useBooleanGuards();
+            return path;
+        }
         ints.useBooleanGuards();
         int stop = Math.min(limit, seeds + paths.samples());
         var varying = new ArrayList<Integer>();
         for (int i = 0; i < paths.threadCount(); i++) {
-            if (paths.covered(i) != Expr.ONE) varying.add(i);
+            // A leaf with only an inherited birth guard cannot independently
+            // discover another branch. Its parent will discover new launches.
+            if (paths.hasChoices(i) && paths.covered(i) != Expr.ONE) varying.add(i);
         }
         if (!varying.isEmpty() && seeds < stop) {
-            prover.push(ints.guard(paths.launch()));
+            prover.push();
             // Prefer a seed that covers a new path in every varying thread.
             // When inputs are correlated, search for one missing row at a time.
             if (varying.size() > 1 && collect(varying, stop)) {
@@ -85,7 +97,10 @@ final class LocalPathSearch {
     private boolean collect(List<Integer> targets, int stop) throws Exception {
         prover.push();
         try {
-            for (int tid : targets) prover.addConstraint(bool.not(ints.guard(paths.covered(tid))));
+            for (int tid : targets) {
+                prover.addConstraint(ints.guard(paths.created(tid)));
+                prover.addConstraint(bool.not(ints.guard(paths.covered(tid))));
+            }
             while (seeds < stop) {
                 shutdown.shutdownIfNecessary();
                 if (prover.isUnsat()) return true;
@@ -95,7 +110,10 @@ final class LocalPathSearch {
                 }
                 // No permanent blocker for a failed probe. The normal outer
                 // search can still visit that input with full memory validation.
-                if (expand(seed) == null) return false;
+                if (expand(seed) == null) {
+                    reset = true;
+                    return false;
+                }
                 for (int tid : targets) prover.addConstraint(bool.not(ints.guard(paths.latest(tid))));
             }
             return false;

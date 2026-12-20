@@ -2,6 +2,8 @@ package deadlock.frontend.taie;
 
 import deadlock.model.Event;
 import deadlock.model.Expr;
+import deadlock.model.PathContext;
+import deadlock.model.PathEffects;
 import deadlock.model.SourceSite;
 import pascal.taie.language.type.Type;
 
@@ -47,6 +49,9 @@ final class LightMemory {
     private final Set<Value> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     private JavaExpansion.Task current;
     private int tick;
+    private PathContext context;
+    private PathEffects effects;
+    private int firstEvent;
 
     LightMemory(JavaDecisions path, List<Event> events) {
         this.path = path;
@@ -57,23 +62,38 @@ final class LightMemory {
 
     void enter(JavaExpansion.Task task) {
         current = task;
+        tick = 0;
         seen.clear();
     }
 
-    boolean hasConcurrentWrites() {
-        return !writers.isEmpty();
+    void record(PathContext context, PathEffects effects) {
+        this.context = context;
+        this.effects = effects;
+        firstEvent = events.size();
+    }
+
+    private PathEffects.Point point(Point p) {
+        return new PathEffects.Point(context.thread(p.tid), p.tick);
+    }
+
+    private PathEffects.Cell cell(Cell c) {
+        return new PathEffects.Cell(context.object(c.owner.id), c.field);
     }
 
     void start(int child) {
         if (child != views.size()) throw new IllegalStateException("Unexpected child id");
         views.add(new HashMap<>(views.get(current.tid)));
         incoming.add(new ArrayList<>());
-        incoming.get(child).add(new Edge(0, point()));
+        var start = point();
+        incoming.get(child).add(new Edge(0, start));
+        if (effects != null) effects.link(new PathEffects.Point(context.thread(child), 0), point(start));
     }
 
     void join(int child) {
         // Only actions *after* the join depend on the child's exit.
         incoming.get(current.tid).add(new Edge(++tick, new Point(child, Integer.MAX_VALUE)));
+        if (effects != null) effects.link(new PathEffects.Point(context.thread(current.tid), tick),
+                new PathEffects.Point(context.thread(child), Integer.MAX_VALUE));
     }
 
     // Ticks are ordered only within a thread. Cross-thread edges are explicit.
@@ -87,6 +107,8 @@ final class LightMemory {
         var w = new Write(point(), index, value, index == null ? null : view.get(cell), current.site, events.size());
         view.put(cell, w);
         if (views.size() > 1) {
+            if (effects != null) effects.store(new PathEffects.Store(cell(cell), point(w.point),
+                    index, events.size() - firstEvent, current.site));
             writers.computeIfAbsent(cell, k -> new HashMap<>())
                     .computeIfAbsent(current.tid, k -> new ArrayList<>()).add(w);
         }
@@ -131,7 +153,15 @@ final class LightMemory {
         while (!work.isEmpty()) {
             var v = work.pop();
             if (!seen.add(v)) continue;
-            if (v.read != null) uses.add(new Use(current.tid, events.size(), current.site, v.read));
+            if (v.read != null) {
+                uses.add(new Use(current.tid, events.size(), current.site, v.read));
+                if (effects != null) {
+                    var r = v.read;
+                    effects.decide(new PathEffects.Decision(cell(r.cell), point(r.point),
+                            r.source == null ? null : point(r.source.point), r.index,
+                            events.size() - firstEvent, current.site, r.site));
+                }
+            }
             if (v.left != null) work.push(v.left);
             if (v.right != null) work.push(v.right);
         }

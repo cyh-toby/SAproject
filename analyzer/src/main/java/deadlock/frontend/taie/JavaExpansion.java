@@ -7,6 +7,7 @@ import deadlock.model.Expr;
 import deadlock.model.Program;
 import deadlock.model.SourceSite;
 import deadlock.model.ThreadPaths;
+import deadlock.model.PathEffects;
 import pascal.taie.World;
 import pascal.taie.ir.exp.FieldAccess;
 import pascal.taie.ir.exp.InstanceFieldAccess;
@@ -62,8 +63,8 @@ class JavaExpansion {
     final List<Task> tasks = new ArrayList<>();
     private int instructions;
     private static final int INSTRUCTION_LIMIT = 200_000;
-    private Expr launchGuard;
-    private int launchObjects;
+    private Task active;
+    private boolean threadLimit;
 
     JavaExpansion(Map<String, JMethod> methods, Bounds bounds, List<Integer> seed) {
         this.methods = methods;
@@ -112,55 +113,63 @@ class JavaExpansion {
     Program.JavaPath build(JMethod method, JavaParameters parameters, Map<Integer, Integer> fixed,
                            ThreadPaths cache) {
         memory = new LightMemory(path, events);
+        if (cache != null) {
+            heap.context = cache.context();
+            heap.site = () -> active == null ? null : active.site;
+            if (cache.replaying()) cache = null;
+        }
         var args = parameters.arguments(heap, method, fixed);
         var main = heap.allocate(World.get().getTypeSystem().getClassType(THREAD), 0);
         tasks.add(new Task(null, main, new Target(method, null, args)));
-        var locals = cache == null ? null : new ArrayList<ThreadPaths.Local>();
-        boolean probing = cache != null && cache.samples() > 0;
-        if (probing && !path.matches(cache.launch())) return null;
+        var added = new ArrayList<ThreadPaths.Local>();
+        var selected = new ArrayList<ThreadPaths.Local>();
         Expr joint = Expr.ONE;
         for (int i = 0; i < tasks.size(); i++) {
-            // Always reconstruct the launcher, including captures and start snapshots.
-            // A cache hit is valid only inside this exact creation prefix.
-            var cached = probing ? cache.lookup(i, path::matches) : null;
-            if (i != 0 && cached != null) {
-                for (var action : cached.actions()) action.emit(events, i, Expr.ONE);
+            active = tasks.get(i);
+            int id = cache == null ? i : heap.context.thread(i);
+            var cached = cache == null ? null : cache.lookup(id, path::matches);
+            // Reconstruct launchers to recover captured expressions, start
+            // snapshots and handles. Leaf hits include their full provenance.
+            if (i != 0 && cached != null && !cached.launches()) {
                 instructions += cached.instructions();
+                selected.add(cached);
                 joint = Expr.and(joint, cached.guard());
-                locals.add(null);
                 continue;
             }
             int start = events.size(), cost = instructions;
-            memory.enter(tasks.get(i));
-            tasks.get(i).expand();
+            memory.enter(active);
+            var effects = cache == null ? null : new PathEffects();
+            if (effects != null) memory.record(heap.context, effects);
+            active.expand();
             if (cache == null) continue;
-            var guard = path.takeGuard();
+            var own = path.takeGuard();
+            var guard = Expr.and(active.birth, own);
             joint = Expr.and(joint, guard);
-            // A new heap identity could shift every later lock id. Stores, nested
-            // starts and the associated join histories need full LightMemory validation.
-            if (launchGuard == null || launchObjects != heap.allocationCount()
-                    || memory.hasConcurrentWrites() || instructions > INSTRUCTION_LIMIT
-                    || (probing && tasks.size() != cache.threadCount())) {
-                if (probing) return null;
-                cache = null;
-                continue;
+            if (cached == null) {
+                int parent = i == 0 ? -1 : heap.context.thread(active.parent);
+                var actions = events.subList(start, events.size()).stream()
+                        .map(e -> new ThreadPaths.Action(e, heap.context)).toList();
+                cached = new ThreadPaths.Local(id, parent, active.entry(), guard, own != Expr.ONE,
+                        actions, instructions - cost, effects);
+                added.add(cached);
             }
-            if (cached != null) {
-                locals.add(null);
-            } else {
-                if (i == 0 && guard == launchGuard) guard = Expr.ONE;
-                var actions = events.subList(start, events.size()).stream().map(ThreadPaths.Action::new).toList();
-                locals.add(new ThreadPaths.Local(guard, actions, instructions - cost));
+            selected.add(cached);
+        }
+        if (cache != null) {
+            // The concrete cap depends on BFS creation order. A partial seed
+            // must use the original expansion and its MAX_THREADS diagnostics.
+            if (!threadLimit && instructions <= INSTRUCTION_LIMIT
+                    && cache.append(parameters.inputs(), added, INSTRUCTION_LIMIT, bounds.maxThreads())) {
+                return cache.compile(selected, joint);
             }
+            if (cache.samples() > 0) return null;
         }
         var descriptions = tasks.stream().map(t -> new EventGraph.ThreadInstance(t.tid, t.parent,
-                t.target == null ? "<java.lang.Thread: void run()>" : t.target.method().getSignature(),
-                List.of())).toList();
+                t.entry(), List.of())).toList();
         var traces = memory.validate();
         var graph = new EventGraph(parameters.inputs(), traces.validated(), tasks.size(), descriptions, true);
         var prefix = traces.beforeWrites() == null ? null
                 : new EventGraph(parameters.inputs(), traces.beforeWrites(), tasks.size(), descriptions, true);
-        if (cache != null && !cache.append(graph, launchGuard, locals, INSTRUCTION_LIMIT) && probing) return null;
         return new Program.JavaPath(graph, Expr.and(joint, path.guard()), prefix);
     }
 
@@ -195,6 +204,7 @@ class JavaExpansion {
         final int depth;
         final Ref thread;
         final Target target;
+        Expr birth = Expr.ONE;
         final Map<Ref, Integer> handles;
         final Map<Integer, Integer> holds = new HashMap<>();
         int iterations;
@@ -208,6 +218,10 @@ class JavaExpansion {
             depth = caller == null ? 0 : caller.depth + 1;
             handles = caller == null ? new HashMap<>() : new HashMap<>(caller.handles);
             handles.put(thread, tid);
+        }
+
+        String entry() {
+            return target == null ? "<java.lang.Thread: void run()>" : target.method().getSignature();
         }
 
         void expand() {
@@ -571,14 +585,19 @@ class JavaExpansion {
             if (initializing) throw unsupported("start during class initialization");
             if (child.creator != tid || handles.containsKey(child)) throw unsupported("repeated or cross-thread start");
             if (depth >= bounds.maxThreadDepth()) truncate("MAX_THREAD_DEPTH");
-            if (tasks.size() >= bounds.maxThreads()) throw unsupported("MAX_THREADS");
+            if (tasks.size() >= bounds.maxThreads()) {
+                threadLimit = true;
+                throw unsupported("MAX_THREADS");
+            }
             var task = new Task(this, child, worker(child));
+            if (heap.context != null) {
+                heap.context.start(tid, site, task.entry());
+                task.birth = Expr.and(birth, path.guard());
+            }
             memory.start(task.tid);
             handles.put(child, task.tid);
             tasks.add(task);
             emit(CREATE, task.tid);
-            launchGuard = tid == 0 ? path.guard() : null;
-            launchObjects = heap.allocationCount();
         }
     }
 }

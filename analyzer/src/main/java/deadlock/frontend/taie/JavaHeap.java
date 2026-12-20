@@ -1,6 +1,8 @@
 package deadlock.frontend.taie;
 
 import deadlock.model.Expr;
+import deadlock.model.PathContext;
+import deadlock.model.SourceSite;
 import pascal.taie.World;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.IntLiteral;
@@ -70,18 +72,25 @@ final class JavaHeap {
     }
 
     private int next = 1;
-    int allocationCount() { return next - 1; }
+    PathContext context;
+    java.util.function.Supplier<SourceSite> site;
     private final Map<Type, Ref> classes = new HashMap<>();
     private final Map<String, Ref> strings = new HashMap<>();
     private final Map<String, Ref> streams = new HashMap<>();
 
     Ref stream(String name) {
-        return streams.computeIfAbsent(name, k -> allocate(
-                World.get().getTypeSystem().getClassType("java.io.PrintStream"), 0));
+        return streams.computeIfAbsent(name, k -> singleton(
+                World.get().getTypeSystem().getClassType("java.io.PrintStream"), "stream:" + k));
     }
 
     Ref allocate(Type type, int tid) {
+        if (context != null) context.allocate(tid, site.get(), type.getName());
         return new Ref(next++, type, tid);
+    }
+
+    private Ref singleton(Type type, String key) {
+        if (context != null) context.singleton(key);
+        return new Ref(next++, type, 0);
     }
 
     Ref array(ArrayType type, Expr length, int tid) {
@@ -91,8 +100,8 @@ final class JavaHeap {
     }
 
     Ref classObject(Type type) {
-        return classes.computeIfAbsent(type, t -> allocate(
-                World.get().getTypeSystem().getClassType("java.lang.Class"), 0));
+        return classes.computeIfAbsent(type, t -> singleton(
+                World.get().getTypeSystem().getClassType("java.lang.Class"), "class:" + t.getName()));
     }
 
     Object literal(Literal value) {
@@ -101,7 +110,7 @@ final class JavaHeap {
         if (value instanceof NullLiteral) return Null.VALUE;
         if (value instanceof ClassLiteral c) return classObject(c.getTypeValue());
         if (value instanceof StringLiteral s) {
-            return strings.computeIfAbsent(s.getString(), k -> allocate(s.getType(), 0));
+            return strings.computeIfAbsent(s.getString(), k -> singleton(s.getType(), "literal:" + k));
         }
         throw unsupported("literal " + value);
     }

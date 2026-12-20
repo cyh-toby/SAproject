@@ -7,6 +7,7 @@ import deadlock.model.EventGraph;
 import deadlock.model.Expr;
 import deadlock.model.Program;
 import deadlock.model.SharedGraph;
+import deadlock.model.ThreadPaths;
 import org.sosy_lab.common.ShutdownManager;
 import org.sosy_lab.common.ShutdownNotifier;
 import org.sosy_lab.java_smt.api.FormulaManager;
@@ -34,7 +35,7 @@ public final class SmtEncoder {
 
     /** Graph for the witness, a reachable gap, or one representative negative path. */
     public record JavaResult(Result result, EventGraph graph, int paths, long expansionNanos,
-                             boolean beforeWrites) {}
+                             boolean beforeWrites, ThreadPaths replay) {}
 
     public record SharedResult(Result result, SharedGraph compiled, int candidates,
                                int refinedReads, long expansionNanos, int waitDepth) {}
@@ -170,7 +171,8 @@ public final class SmtEncoder {
                     prover.push(condition);
                     var result = schedule(formulas, prover, shutdown, ints, path.graph(), null, bounds);
                     if (result.candidate() != null) {
-                        return new JavaResult(result, path.graph(), paths, expansion, false);
+                        return new JavaResult(result, path.graph(), paths, expansion, false,
+                                local == null ? null : local.replay());
                     }
                     prover.pop();
                     if (result.unknownReason() != null && path.beforeWrites() != null) {
@@ -179,7 +181,8 @@ public final class SmtEncoder {
                         prover.push(condition);
                         var early = schedule(formulas, prover, shutdown, ints, path.beforeWrites(), null, bounds);
                         if (early.candidate() != null) {
-                            return new JavaResult(early, path.beforeWrites(), paths, expansion, true);
+                            return new JavaResult(early, path.beforeWrites(), paths, expansion, true,
+                                    local == null ? null : local.replay());
                         }
                         prover.pop();
                     }
@@ -198,7 +201,7 @@ public final class SmtEncoder {
                 ints.clearExpressionCache();
             }
             if (paths == 0) gap = "No valid entry inputs satisfy the requested domain and fixed arguments";
-            return new JavaResult(new Result(null, gap), representative, paths, expansion, false);
+            return new JavaResult(new Result(null, gap), representative, paths, expansion, false, null);
         });
     }
 

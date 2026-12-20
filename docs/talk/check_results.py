@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BENCH = ROOT / "benchmarks"
 PUBLIC = BENCH / "results" / "cli-1929f9d"
+CONTEXT = BENCH / "results" / "context-paths"
 BUILD = ROOT / "analyzer/build"
 CYCLE, STOP, CLEAR = "DEADLOCK", "GLOBAL_BLOCKED", "NO_DEADLOCK_WITHIN_BOUNDS"
 
@@ -55,6 +56,59 @@ def default_results(by_id):
     check(all(r["light"] == "UNKNOWN" or r["light"] == r["shared"] for r in rows), "default retained")
 
 
+def context_results(by_id):
+    """Check the new run independently of the two historical configurations."""
+    rows = read(CONTEXT / "cases.tsv")
+    check(len(rows) == len(by_id) and {r["id"] for r in rows} == by_id.keys(), "context entries")
+    core = {k for k, r in by_id.items() if r["group"] == "核心并发"}
+    measured = core | {k for k, r in by_id.items() if r["group"] == "等待通知"}
+    timings = read(CONTEXT / "paired.tsv")
+    keys = {(k, m) for k in measured for m in ("light", "shared")}
+    check(len(timings) == 96 and {(r["id"], r["mode"]) for r in timings} == keys, "paired run")
+    for mode in ("light", "shared"):
+        overlap = 0
+        for row in rows:
+            key, verdict = row["id"], row[mode]
+            check(verdict in (CYCLE, CLEAR, STOP, "UNKNOWN"), key)
+            check((int(row[mode + "_ring"]) > 0) == (verdict == CYCLE), key)
+            check(row[mode + "_replay"] == ("True" if verdict in (CYCLE, STOP) else "-"), key)
+            if mode == "shared":
+                check((int(row["shared_blocked"]) > 0) == (verdict == STOP), key)
+            label = by_id[key]["jpf"]
+            if key in core:
+                check(verdict == label, "context core " + key)
+            if verdict != "UNKNOWN" and label in (CYCLE, CLEAR):
+                check((verdict == CLEAR) == (label == CLEAR), "context JPF " + key)
+                overlap += 1
+        serial = [r for r in timings if r["id"] in core and r["mode"] == mode]
+        check(all(r["verdict"] == by_id[r["id"]]["jpf"] for r in serial), "serial core")
+        print("context", mode, dict(Counter(r[mode] for r in rows)), "JPF overlap", overlap,
+              "core median ms", statistics.median(float(r["wall_ms"]) for r in serial))
+
+    wide = read(BENCH / "results/context-expanded.tsv")
+    check(len(wide) == len({(r["id"], r["mode"]) for r in wide}) == 300, "expanded")
+    for row in wide:
+        if row["id"] in by_id:
+            check(row["previous"] == by_id[row["id"]][row["mode"]], "expanded reference")
+        check(row["verdict"] == row["previous"], row["id"])
+    print("Expanded comparisons", len(wide))
+
+
+def path_measurements():
+    rows = read(BENCH / "paths/context-timings.tsv")
+    keys = {(int(r["paths_per_worker"]), r["revision"], int(r["run"])) for r in rows}
+    check(len(rows) == len(keys) == 18, "path timing rows")
+    for size in (16, 36, 100):
+        for revision in ("previous", "current"):
+            group = [r for r in rows if int(r["paths_per_worker"]) == size and r["revision"] == revision]
+            check({int(r["run"]) for r in group} == {1, 2, 3}, "path timing repetitions")
+            if revision == "current":
+                check(all(r["verdict"] == CLEAR and size <= int(r["seeds"]) < 2 * size for r in group),
+                      "merged input coverage")
+            print("paths", size, revision, Counter(r["verdict"] for r in group),
+                  "median ms", statistics.median(float(r["wall_ms"]) for r in group))
+
+
 def public():
     rows = read(PUBLIC / "cases.csv")
     check(len(rows) == len({r["id"] for r in rows}) == 146, "entry count")
@@ -66,6 +120,7 @@ def public():
     check(len(tested) == 80 and len(labeled) == 76, "JPF coverage")
     check(Counter(r["jpf"] for r in core) == {CYCLE: 34, CLEAR: 6}, "core labels")
     default_results(by_id)
+    context_results(by_id)
     for mode in ("light", "shared"):
         counts = Counter(r[mode] for r in rows)
         concluded = [r for r in labeled if r[mode] != "UNKNOWN"]
@@ -91,8 +146,13 @@ def public():
 
 def differential(fresh):
     seen, mismatches, total = set(), [], 0
+    summaries = {r["suite"]: r for r in read(BENCH / "results/context-jpf.tsv")}
     for suite in ("results", "shared", "heap", "wait", "paired", "paired-shared", "protocols", "routing"):
         rows = read(BENCH / "jpf" / (suite + ".tsv"))
+        item = summaries["java" if suite == "results" else suite]
+        check(len(rows) == int(item["count"]) == int(item["retained"]), suite + " context results")
+        check(sum(int(r["jpf_new_states"]) for r in rows) == int(item["states"]), suite + " JPF states")
+        check(sum(r["match"] == "true" for r in rows) == int(item["agreement"]), suite + " agreement")
         if fresh:
             folder = "jpf" if suite == "results" else "jpf-" + suite
             check(rows == read(BUILD / "benchmarks" / folder / "results.tsv"), suite + " new vs stored")
@@ -116,6 +176,7 @@ def regression():
     reports = [ET.parse(f).getroot() for f in (BUILD / "test-results/test").glob("TEST-*.xml")]
     check(all(not int(r.get(k, "0")) for r in reports for k in ("failures", "errors", "skipped")), "JUnit")
     sizes = {r.get("name").split(".")[-1]: int(r.get("tests")) for r in reports}
+    check(sizes["LocalPathTest"] >= 13 and sizes["ContextPathTest"] >= 14, "thread path cases")
     check((sizes["PairedCorrectnessTest"], sizes["ProtocolCorrectnessTest"], sizes["VersionedRouteTest"])
           == (132, 24, 6), "new JUnit cases")
     print("JUnit", sum(int(r.get("tests")) for r in reports))
@@ -136,6 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("--jpf", action="store_true", help="Compare all eight fresh JPF tables with stored results")
     args = parser.parse_args()
     public()
+    path_measurements()
     differential(args.jpf)
     if args.build:
         regression()

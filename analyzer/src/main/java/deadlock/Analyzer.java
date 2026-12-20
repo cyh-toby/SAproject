@@ -147,7 +147,11 @@ public final class Analyzer {
                     }
                     // Re-execute the Java IR with constants, including all captured values,
                     // then verify the proposed interleaving against those fresh local traces.
-                    var replay = program.javaExpansion().builder().build(bounds, concrete, candidate.inputs());
+                    var builder = program.javaExpansion().builder();
+                    var replay = search.replay() == null ? builder.build(bounds, concrete, candidate.inputs())
+                            : ((Program.LocalTraceBuilder) builder).build(bounds, concrete, candidate.inputs(),
+                                    search.replay());
+                    if (search.replay() != null) candidate = search.replay().context().project(candidate);
                     if (replay.guard() != Expr.ONE) throw new IllegalStateException("Incomplete concretization");
                     graph = search.beforeWrites() ? replay.beforeWrites() : replay.graph();
                     if (graph == null) throw new IllegalStateException("Missing pre-write trace during replay");
