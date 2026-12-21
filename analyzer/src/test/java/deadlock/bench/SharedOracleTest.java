@@ -30,7 +30,7 @@ import static deadlock.bench.SharedProgram.Op.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Independent SC interleaving search, including an input-specific check of each witness. */
-@Tag("shared-benchmark")
+@Tag("memory-benchmark")
 @Isolated("The generated Java sources share a single Tai-e World")
 class SharedOracleTest {
     private record Case(SharedProgram program, Answer zero, Answer key) {
@@ -90,7 +90,7 @@ class SharedOracleTest {
     void compareWithSequentialConsistency(@TempDir Path dir) throws IOException {
         var tests = generate(Boolean.getBoolean("deadlock.bench.full"));
         var output = Path.of(System.getProperty("deadlock.bench.output", dir.toString()));
-        var sources = Files.createDirectories(output.resolve("shared-sources"));
+        var sources = Files.createDirectories(output.resolve("memory-sources"));
         var classes = Files.createDirectory(dir.resolve("classes"));
         var files = new ArrayList<Path>();
         for (var c : tests) {
@@ -104,7 +104,7 @@ class SharedOracleTest {
         }
         var issues = new ArrayList<String>();
         try (var batch = SolverBatch.open();
-             var out = Files.newBufferedWriter(output.resolve("shared.tsv"))) {
+             var out = Files.newBufferedWriter(output.resolve("memory.tsv"))) {
             out.write("class\tfamily\tquery\texpected\tactual\tcycle\tinputs\tstates\tcan_terminate"
                     + "\tanalysis_us\tsmt_us\tverified\treason\n");
             for (var c : tests) {
@@ -123,7 +123,7 @@ class SharedOracleTest {
                                 Integer fixed, Answer oracle) throws IOException {
         var expected = oracle.cycle() == 0 ? NO_DEADLOCK_WITHIN_BOUNDS : DEADLOCK;
         String query = fixed == null ? "entry" : fixed.toString();
-        var result = Analyzer.analyzeShared(entry, Bounds.DEFAULT, fixed == null ? Map.of() : Map.of(0, fixed), 10_000);
+        var result = Analyzer.analyze(entry, Bounds.DEFAULT, fixed == null ? Map.of() : Map.of(0, fixed), 10_000);
         var w = result.witness();
         String error = "";
         try {

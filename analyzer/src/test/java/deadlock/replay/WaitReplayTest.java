@@ -57,7 +57,7 @@ class WaitReplayTest {
         var compiled = new SharedGraph(graph, 1, locations, Map.of(), 0, 0);
         var replay = SharedReplay.check(compiled, DEFAULT, candidate);
         var status = candidate.blocked().isEmpty() ? Analyzer.Status.DEADLOCK : Analyzer.Status.GLOBAL_BLOCKED;
-        var result = new Analyzer.Result(status, "", graph, candidate, replay.waits(), 0, 0, 0,
+        var result = new Analyzer.Result(status, "", graph, candidate, replay.waits(), 0, 0,
                 new SharedGraph.Details(1, 0, 0, 0, 0, replay.accesses()));
         var bytes = new ByteArrayOutputStream();
         Report.print(new PrintStream(bytes), "run", DEFAULT, Map.of(), result);

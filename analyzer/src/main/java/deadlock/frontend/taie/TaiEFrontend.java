@@ -3,7 +3,6 @@ package deadlock.frontend.taie;
 import deadlock.model.Bounds;
 import deadlock.model.Program;
 import deadlock.model.SharedGraph;
-import deadlock.model.ThreadPaths;
 import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.cfg.CFG;
@@ -21,8 +20,10 @@ import pascal.taie.language.classes.StringReps;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Tai-e's World is global. Serialize access and reuse only immutable program data. */
 public final class TaiEFrontend {
@@ -30,6 +31,7 @@ public final class TaiEFrontend {
     private static Path root;
     private static Map<String, JMethod> appMethods;
     private static Map<String, Program.Method> methods;
+    private static boolean hasSync;
 
     public record CallSite(int irIndex, int line, String description) {}
     public record MethodView(String signature, int cfgNodes, List<CallSite> calls) {}
@@ -40,27 +42,20 @@ public final class TaiEFrontend {
     }
 
     public static synchronized Program load(Path classesDir, String entryOrClass, int argCount) {
-        return load(classesDir, entryOrClass, argCount, false);
-    }
-
-    public static synchronized Program loadShared(Path classesDir, String entryOrClass, int argCount) {
-        return load(classesDir, entryOrClass, argCount, true);
-    }
-
-    private static Program load(Path classesDir, String entryOrClass, int argCount, boolean forceJava) {
         open(classesDir, entryOrClass);
         var signature = entryOrClass.startsWith("<") ? entryOrClass :
                 JavaEntry.resolve(World.get(), entryOrClass, null);
         var entry = appMethods.get(signature);
-        if (forceJava && (entry == null || !entry.isStatic() || entry.isAbstract() || entry.isNative())) {
+        if (entry == null || !entry.isStatic() || entry.isAbstract() || entry.isNative()) {
             throw new IllegalArgumentException("Expected a static Java entry " + signature);
         }
-        if (forceJava || JavaExpansion.accepts(entry)) {
+        // Archived fixtures explicitly call native Sync primitives. An ordinary
+        // Java entry may hide its entire synchronization protocol behind dispatch.
+        if (!hasSync || !usesSync(entry, new HashSet<>())) {
             Path classes = root;
             var parameters = JavaParameters.of(entry, argCount);
-            return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed, paths) ->
-                    expandJava(classes, signature, parameters, bounds, fixed, seed, paths),
-                    (bounds, fixed, check) -> expandShared(classes, signature, parameters, bounds, fixed, check)));
+            return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, check) ->
+                    expandJava(classes, signature, parameters, bounds, fixed, check)));
         }
         if (methods == null) {
             var result = new HashMap<String, Program.Method>();
@@ -75,17 +70,19 @@ public final class TaiEFrontend {
         return new Program(signature, methods);
     }
 
-    private static synchronized Program.JavaPath expandJava(Path classes, String signature,
-            JavaParameters parameters, Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed,
-            ThreadPaths paths) {
-        open(classes, signature);
-        return new JavaExpansion(appMethods, bounds, seed).build(appMethods.get(signature), parameters, fixed, paths);
+    private static boolean usesSync(JMethod method, Set<String> visited) {
+        if (!method.isApplication() || method.isNative() || method.isAbstract()
+                || !visited.add(method.getSignature())) return false;
+        return method.getIR().invokes(false).filter(Invoke::isStatic)
+                .map(call -> call.getMethodRef().resolveNullable())
+                .anyMatch(target -> target != null && (MethodLowering.isSyncPrimitive(target)
+                        || usesSync(target, visited)));
     }
 
-    private static synchronized SharedGraph expandShared(Path classes, String signature,
+    private static synchronized SharedGraph expandJava(Path classes, String signature,
             JavaParameters parameters, Bounds bounds, Map<Integer, Integer> fixed, Program.ExpansionCheck check) {
         open(classes, signature);
-        return new SharedExpansion(appMethods, bounds, check).compile(appMethods.get(signature), parameters, fixed);
+        return new JavaExpansion(appMethods, bounds, check).compile(appMethods.get(signature), parameters, fixed);
     }
 
     /** Use the world prepared by Tai-e's analysis manager. Never reset it inside a pass. */
@@ -101,12 +98,9 @@ public final class TaiEFrontend {
             throw new IllegalArgumentException("Expected a static application method " + signature);
         }
         var parameters = JavaParameters.of(entry, argCount);
-        return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, seed, paths) -> {
+        return new Program(signature, Map.of(), parameters.expansion((bounds, fixed, check) -> {
             if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
-            return new JavaExpansion(loaded, bounds, seed).build(entry, parameters, fixed, paths);
-        }, (bounds, fixed, check) -> {
-            if (World.get() != current) throw new IllegalStateException("Tai-e World has changed");
-            return new SharedExpansion(loaded, bounds, check).compile(entry, parameters, fixed);
+            return new JavaExpansion(loaded, bounds, check).compile(entry, parameters, fixed);
         }));
     }
 
@@ -130,6 +124,7 @@ public final class TaiEFrontend {
                     "-acp", path.toString(), "--input-classes",
                     signature.startsWith("<") ? StringReps.getClassNameOf(signature) : signature);
             appMethods = applicationMethods(World.get());
+            hasSync = appMethods.values().stream().anyMatch(MethodLowering::isSyncPrimitive);
             root = path;
             world = World.get();
             methods = null;

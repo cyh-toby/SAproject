@@ -103,7 +103,7 @@ final class LoopEntries {
     // A conservative bytecode pattern for while (test) monitor.wait().
     // Exactly one wait dominates the latch. No other calls, stores, monitor
     // operations or loop-carried local updates are allowed. Complex loops
-    // keep the ordinary ITER semantics, including in the lightweight pass.
+    // keep the ordinary ITER semantics.
     private boolean pureWait(Set<Stmt> loop, Stmt body, Stmt tail) {
         Invoke wait = null;
         for (var stmt : loop) {

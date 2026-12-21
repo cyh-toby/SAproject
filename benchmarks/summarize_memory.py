@@ -1,4 +1,4 @@
-"""Check sharedBenchmark + sharedRegression reports and emit stable, timing-free counts."""
+"""Check memoryBenchmark reports and emit stable, timing-free counts."""
 
 import csv
 from collections import defaultdict
@@ -26,26 +26,16 @@ def load(path):
 
 def main():
     groups = defaultdict(list)
-    for name, count in (("shared", 172), ("array", 32)):
-        entries = load(BASE / "shared" / (name + ".tsv"))
+    for name, count in (("memory", 172), ("array", 32)):
+        entries = load(BASE / "memory" / (name + ".tsv"))
         classes = {cls for cls, _ in entries}
-        queries = ("entry", "0", "73" if name == "shared" else "1")
+        queries = ("entry", "0", "73" if name == "memory" else "1")
         if len(classes) != count or set(entries) != {(cls, q) for cls in classes for q in queries}:
-            raise ValueError(f"Incomplete {name} matrix. Run :analyzer:sharedBenchmark")
+            raise ValueError(f"Incomplete {name} matrix. Run :analyzer:memoryBenchmark")
         for row in entries.values():
             groups[name, row["family"]].append(row)
 
-    for name in ("java", "jacontebe", "generated"):
-        entries = load(BASE / "shared-regression" / (name + ".tsv"))
-        baseline = load(BASE / "java" / (name + ".tsv"))
-        if entries.keys() != baseline.keys():
-            raise ValueError(f"Different {name} queries. Run both tasks with the same benchSeed and benchExtra")
-        for key, row in entries.items():
-            if row["actual"] != baseline[key]["actual"]:
-                raise ValueError(f"Verdict mismatch between modes for {key}")
-            groups["regression", name].append(row)
-
-    dest = BASE / "shared/summary.tsv"
+    dest = BASE / "memory/summary.tsv"
     with dest.open("w", encoding="utf-8", newline="") as out:
         writer = csv.writer(out, delimiter="\t", lineterminator="\n")
         writer.writerow(["suite", "family", "programs", "queries", "deadlock", "safe_within_bounds", "verified"])
@@ -54,7 +44,7 @@ def main():
             verified = sum(r["verified"] == "true" for r in rows)
             writer.writerow([suite, family, len({r["class"] for r in rows}), len(rows),
                              hits, len(rows) - hits, verified])
-    for suite in ("shared", "array", "regression"):
+    for suite in ("memory", "array"):
         rows = [r for (s, _), batch in groups.items() if s == suite for r in batch]
         ms = sorted(int(r["analysis_us"]) / 1000 for r in rows)
         print(f"{suite}: {len(rows)} verified, {sum(r['actual'] == CYCLE for r in rows)} deadlocks, "

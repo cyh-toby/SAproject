@@ -26,7 +26,7 @@ import static deadlock.model.Event.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Isolated("Tai-e uses a global World")
-class SharedOptimizationTest {
+class GraphOptimizationTest {
     @TempDir static Path classes;
 
     @BeforeAll
@@ -65,6 +65,46 @@ class SharedOptimizationTest {
                         });
                         t.start();
                         if (before == 19) Thread.currentThread().join();
+                    }
+                }
+                class PublishLast {
+                    static int flag;
+                    public static void main(int x) throws InterruptedException {
+                        Object gate = new Object();
+                        Thread reader = new Thread(() -> { if (flag == 73) synchronized (gate) {} });
+                        flag = 73;
+                        flag = 21;
+                        flag = x;
+                        synchronized (gate) { reader.start(); reader.join(); }
+                    }
+                }
+                class StartChain {
+                    static volatile int flag;
+                    public static void main(int replace, int target) {
+                        flag = 17;
+                        new Thread(() -> {
+                            flag = 31;
+                            if (replace > 0) flag = 55;
+                            new Thread(() -> {
+                                if (flag == target) {
+                                    try { Thread.currentThread().join(); }
+                                    catch (InterruptedException ignored) {}
+                                }
+                            }).start();
+                        }).start();
+                        flag = 42;
+                    }
+                }
+                class PrivateBranch {
+                    int value;
+                    public static void main(int x) throws InterruptedException {
+                        PrivateBranch box = new PrivateBranch();
+                        if (x == 37) box.value = 3;
+                        else box.value = 7;
+                        int captured = box.value;
+                        Object gate = new Object();
+                        Thread reader = new Thread(() -> { if (captured == 3) synchronized (gate) {} });
+                        synchronized (gate) { reader.start(); reader.join(); }
                     }
                 }
                 class UnusedDivision {
@@ -188,7 +228,7 @@ class SharedOptimizationTest {
     }
 
     private static Analyzer.Result query(String name, Analyzer.Status expected, Map<Integer, Integer> fixed, Bounds b) {
-        var result = Analyzer.analyzeShared(TaiEFrontend.load(classes, "optim." + name), b, fixed, 10_000);
+        var result = Analyzer.analyze(TaiEFrontend.load(classes, "optim." + name), b, fixed, 10_000);
         assertEquals(expected, result.status(), result.reason());
         return result;
     }
@@ -197,7 +237,7 @@ class SharedOptimizationTest {
     void twentyFourIndependentChoicesConvergeWithoutEnumeratingTheirProduct() {
         var r = query("Diamonds", DEADLOCK, Map.of());
         assertEquals(0x555555, r.witness().inputs().get(0) & 0xffffff);
-        assertTrue(r.shared().merges() >= 24);
+        assertTrue(r.memory().merges() >= 24);
         assertTrue(r.graph().events().size() < 10);
     }
 
@@ -205,8 +245,8 @@ class SharedOptimizationTest {
     void slicingRetainsTransitiveSourcesAndEntrySlots() {
         var r = query("Slice", DEADLOCK, Map.of());
         assertEquals(List.of(1233), r.witness().inputs());
-        assertEquals(200, r.shared().removed());
-        assertEquals(2, r.shared().candidates());
+        assertEquals(200, r.memory().removed());
+        assertEquals(2, r.memory().candidates());
         assertEquals(List.of(WRITE, READ, WRITE, READ),
                 r.witness().prefix().stream().map(Candidate.Step::kind).toList());
     }
@@ -215,8 +255,49 @@ class SharedOptimizationTest {
     void excludeOverwrittenWritesAndDescendantsBornAfterTheRead() {
         var r = query("Sources", DEADLOCK, Map.of());
         assertEquals(List.of(19), r.witness().inputs());
-        assertEquals(1, r.shared().candidates());
+        assertEquals(1, r.memory().candidates());
         query("Sources", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(0, 17));
+    }
+
+    @Test
+    void childCanOnlyReadTheFinalWriteBeforeStart() {
+        var r = query("PublishLast", DEADLOCK, Map.of());
+        assertEquals(List.of(73), r.witness().inputs());
+        assertEquals(1, r.memory().candidates());
+        var prefix = r.witness().prefix();
+        var writes = prefix.stream().filter(e -> e.kind() == WRITE).toList();
+        assertEquals(List.of(73, 21, 73), writes.stream().map(Candidate.Step::arg).toList());
+        var read = prefix.stream().filter(e -> e.kind() == READ && e.tid() == 1).findFirst().orElseThrow();
+        assertEquals(73, read.arg());
+        assertEquals(writes.get(2).eventId(), r.memory().accesses().get(read.eventId()).source());
+        query("PublishLast", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(0, 21));
+    }
+
+    @Test
+    void startChainKeepsConditionalAndConcurrentStores() {
+        // 17 is hidden by 31 on every execution. 55 is conditional, and
+        // main's final write can occur on either side of the grandchild's read.
+        query("StartChain", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(1, 17));
+        var initial = query("StartChain", DEADLOCK, Map.of(1, 31));
+        assertTrue(initial.witness().inputs().get(0) <= 0);
+        var replaced = query("StartChain", DEADLOCK, Map.of(1, 55));
+        assertTrue(replaced.witness().inputs().get(0) > 0);
+        for (int replace : List.of(0, 1)) {
+            var result = query("StartChain", DEADLOCK, Map.of(0, replace, 1, 42));
+            assertEquals(2, result.memory().candidates());
+            var read = result.witness().prefix().stream().filter(e -> e.kind() == READ).findFirst().orElseThrow();
+            assertEquals(2, read.tid());
+            assertEquals(42, read.arg());
+        }
+    }
+
+    @Test
+    void privateFieldBranchesMergeBeforeThreadCreation() {
+        var r = query("PrivateBranch", DEADLOCK, Map.of());
+        assertEquals(List.of(37), r.witness().inputs());
+        assertTrue(r.memory().merges() > 0);
+        assertEquals(1, r.graph().events().stream().filter(e -> e.kind() == CREATE).count());
+        query("PrivateBranch", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(0, 38));
     }
 
     @Test
@@ -230,12 +311,12 @@ class SharedOptimizationTest {
     void arrayRefinementAlsoAppliesToGlobalBlockage() {
         var safe = query("ArrayGap", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(0, 1));
         // Fixed distinct indices can be ruled out before allocating a clock.
-        assertEquals(0, safe.shared().candidates());
+        assertEquals(0, safe.memory().candidates());
         var symbolic = query("ArrayGap", GLOBAL_BLOCKED, Map.of());
-        assertTrue(symbolic.shared().refinedReads() > 0);
+        assertTrue(symbolic.memory().refinedReads() > 0);
         assertEquals(0, symbolic.witness().inputs().get(0) & 1);
         var disjoint = query("OppositeIndex", NO_DEADLOCK_WITHIN_BOUNDS, Map.of());
-        assertTrue(disjoint.shared().refinedReads() > 0);
+        assertTrue(disjoint.memory().refinedReads() > 0);
         var blocked = query("ArrayGap", GLOBAL_BLOCKED, Map.of(0, 0));
         assertEquals(REACQUIRE, blocked.witness().blocked().get(0).kind());
         assertTrue(blocked.witness().wakeups().isEmpty());
@@ -244,9 +325,9 @@ class SharedOptimizationTest {
     @Test
     void replayRejectsFabricatedMemoryAndInvalidInputsEvenWithTheRightWaitCycle() {
         var p = TaiEFrontend.load(classes, "optim.Certificate");
-        var w = Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 10_000).witness();
+        var w = Analyzer.analyze(p, Bounds.DEFAULT, Map.of(), 10_000).witness();
         assertNotNull(w);
-        var graph = p.javaExpansion().sharedBuilder().build(Bounds.DEFAULT, Map.of(), () -> {}).slice();
+        var graph = p.javaExpansion().builder().build(Bounds.DEFAULT, Map.of(), () -> {}).slice();
         assertEquals(List.of(WRITE, READ), w.prefix().stream().map(Candidate.Step::kind).toList());
         assertEquals(1, SharedReplay.check(graph, Bounds.DEFAULT, w).waits().size());
         assertThrows(IllegalArgumentException.class, () ->
@@ -284,25 +365,25 @@ class SharedOptimizationTest {
     void aLaterWorkerStoreInvalidatesAnAlreadyFoldedReader() {
         var r = query("MutableConfig", DEADLOCK, Map.of());
         assertEquals(List.of(8), r.witness().inputs());
-        assertTrue(r.shared().readSlots() >= 2);
+        assertTrue(r.memory().readSlots() >= 2);
         query("MutableConfig", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(0, 6));
     }
 
     @Test
     void aStableInitializerKeepsLoopSizesAndLockIdentitiesConcrete() {
-        var p = TaiEFrontend.loadShared(classes, "optim.Ring", 0);
-        var r = Analyzer.analyzeShared(p, new Bounds(4, 12, 3, 16), Map.of(), 10_000);
+        var p = TaiEFrontend.load(classes, "optim.Ring", 0);
+        var r = Analyzer.analyze(p, new Bounds(4, 12, 3, 16), Map.of(), 10_000);
         assertEquals(DEADLOCK, r.status(), r.reason());
         assertEquals(6, r.witness().cycle().size());
-        assertEquals(0, r.shared().readSlots());
+        assertEquals(0, r.memory().readSlots());
         assertEquals(7, r.graph().threadCount());
     }
 
     @ParameterizedTest
     @ValueSource(ints = {4, 7})
     void checkReferenceChoicesAgainstEntryRestrictionsBeforeCreatingThreads(int budget) {
-        var p = TaiEFrontend.loadShared(classes, "optim.Ring", 1);
-        var r = Analyzer.analyzeShared(p, new Bounds(4, budget, 3, 16), Map.of(), 15_000);
+        var p = TaiEFrontend.load(classes, "optim.Ring", 1);
+        var r = Analyzer.analyze(p, new Bounds(4, budget, 3, 16), Map.of(), 15_000);
         assertEquals(DEADLOCK, r.status(), r.reason());
         int size = r.witness().inputs().get(0);
         assertTrue(size >= 2 && 2 * size <= budget);
@@ -316,7 +397,7 @@ class SharedOptimizationTest {
     void leaveReferenceChoicesDependingOnWritesForTheFullMemoryFormula() {
         var r = query("ReadIndex", DEADLOCK, Map.of());
         assertEquals(1, r.witness().inputs().get(0) & 1);
-        assertTrue(r.shared().readSlots() > 0);
+        assertTrue(r.memory().readSlots() > 0);
         query("ReadIndex", NO_DEADLOCK_WITHIN_BOUNDS, Map.of(0, 8));
     }
 

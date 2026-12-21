@@ -24,8 +24,8 @@ import static deadlock.Analyzer.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Isolated("Tai-e replaces World and the standalone report uses System.out")
-class SharedDeadlockAnalysisTest {
-    private static final Path SOURCES = Path.of(System.getProperty("shared.dir"));
+class MemoryAnalysisTest {
+    private static final Path SOURCES = Path.of(System.getProperty("memory.dir"));
     @TempDir Path output;
 
     private Analyzer.Result analyze(String option, String name, String analysis) throws IOException {
@@ -33,7 +33,6 @@ class SharedDeadlockAnalysisTest {
         Main.main("-cp", SOURCES.toString(), option, name, "-a", analysis, "--output", file.toString());
         String id = analysis.split("=", 2)[0];
         var result = assertInstanceOf(Analyzer.Result.class, World.get().getResult(id));
-        assertFalse(World.get().hasResult(id.equals("deadlock") ? "deadlock-shared" : "deadlock"));
         var report = Files.readString(file);
         assertTrue(report.startsWith(result.status() + "  <" + name + ": void main("), report);
         if (result.witness() != null) {
@@ -51,7 +50,7 @@ class SharedDeadlockAnalysisTest {
     void solvesOnlyWhenTheGuardCanReadTheRequiredWrite(String name, String values) throws IOException {
         boolean standard = name.startsWith("Ready");
         var result = analyze(standard ? "-m" : "--input-classes", name,
-                standard ? "deadlock-shared=arg-count:2" : "deadlock-shared");
+                standard ? "deadlock=arg-count:2" : "deadlock");
         if (values.equals("-")) {
             assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, result.status(), result.reason());
             assertNull(result.witness());
@@ -66,15 +65,8 @@ class SharedDeadlockAnalysisTest {
     }
 
     @Test
-    void theLightweightPassKeepsItsOriginalScope() throws IOException {
-        var result = analyze("--input-classes", "FlagOrder", "deadlock");
-        assertEquals(UNKNOWN, result.status(), result.reason());
-        assertNull(result.witness());
-    }
-
-    @Test
     void respectsTheConfiguredThreadLimit() throws IOException {
-        var result = analyze("--input-classes", "FlagOrder", "deadlock-shared=max-threads:1");
+        var result = analyze("--input-classes", "FlagOrder", "deadlock=max-threads:1");
         assertEquals(UNKNOWN, result.status(), result.reason());
         assertNull(result.witness());
         assertTrue(Files.readString(output.resolve("FlagOrder.txt")).contains("MAX_THREADS=1"));
@@ -95,13 +87,15 @@ class SharedDeadlockAnalysisTest {
     }
 
     @Test
-    void standaloneModeIsOptInAndRespectsFixedArguments() {
+    void standaloneSolvesForFreeAndFixedArguments() {
         String plain = standalone("--arg-count", "2");
-        assertTrue(plain.contains("UNKNOWN  <ReadyJoin:"), plain);
-        String partial = standalone("--shared", "--arg-count", "2", "--input", "0=17");
+        assertTrue(plain.contains("DEADLOCK  <ReadyJoin:"), plain);
+        assertTrue(plain.contains("Java heap  memory=SC  arrays=smashed"), plain);
+        assertTrue(plain.lines().anyMatch(line -> line.equals("Input values: 17 18")), plain);
+        String partial = standalone("--arg-count", "2", "--input", "0=17");
         assertTrue(partial.contains("DEADLOCK  <ReadyJoin:"), partial);
         assertTrue(partial.lines().anyMatch(line -> line.equals("Input values: 17 18")), partial);
-        String wrong = standalone("--shared", "--arg-count", "2", "--input", "0=17,1=19");
+        String wrong = standalone("--arg-count", "2", "--input", "0=17,1=19");
         assertTrue(wrong.contains("NO_DEADLOCK_WITHIN_BOUNDS  <ReadyJoin:"), wrong);
     }
 }

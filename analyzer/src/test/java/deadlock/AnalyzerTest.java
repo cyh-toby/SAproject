@@ -162,8 +162,18 @@ class AnalyzerTest {
         assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, fixed("passHandle", 0, DEFAULT).status());
     }
 
+    @Test
+    void missingEntryIsRejectedBeforeExpansion() {
+        var error = assertThrows(IllegalArgumentException.class, () -> program("missing"));
+        assertTrue(error.getMessage().contains("<Scenarios: void missing(int)>"));
+        var result = Analyzer.analyze(new Program("<Scenarios: void missing(int)>", Map.of()), DEFAULT);
+        assertEquals(UNKNOWN, result.status());
+        assertFalse(result.reason().isBlank());
+        assertNull(result.witness());
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"mutable", "invalidJoin", "invalidRelease", "divideByZero", "missing"})
+    @ValueSource(strings = {"mutable", "invalidJoin", "invalidRelease", "divideByZero"})
     void refusesToProveSafetyWithCoverageGaps(String name) {
         var result = Analyzer.analyze(program(name), DEFAULT);
         assertEquals(UNKNOWN, result.status());

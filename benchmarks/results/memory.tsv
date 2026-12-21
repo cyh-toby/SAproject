@@ -1,0 +1,16 @@
+suite	family	programs	queries	deadlock	safe_within_bounds	verified
+array	alias	4	12	7	5	12
+array	cursor	6	18	10	8	18
+array	init	4	12	5	7	12
+array	overwrite	4	12	6	6	12
+array	route	4	12	6	6	12
+array	self	2	6	5	1	6
+array	separate	4	12	4	8	12
+array	store	4	12	7	5	12
+memory	chain	6	18	8	10	18
+memory	count	9	27	13	14	27
+memory	join	40	120	78	42	120
+memory	mutual	4	12	8	4	12
+memory	order	81	243	145	98	243
+memory	relay	24	72	12	60	72
+memory	twice	8	24	12	12	24

@@ -1,6 +1,6 @@
 # 多轮等待、共享数据与重新取锁
 
-这组测试面向共享版。8 个独立的 JDK 17 程序通过 `main(String[] args)` 读取一个十进制整数。每个程序只有一个触发值。测试先让 SMT 从完整的 `int` 域中求出该值，再分别固定触发值与相邻的安全值。3 组查询作用于同一源码，使用默认展开界限。请用分析器检查这些程序，直接运行阳性输入可能导致进程永久等待。
+8 个独立的 JDK 17 程序通过 `main(String[] args)` 读取一个十进制整数。每个程序只有一个触发值。测试先让 SMT 从完整的 `int` 域中求出该值，再分别固定触发值与相邻的安全值。3 组查询作用于同一源码，使用默认展开界限。请用分析器检查这些程序，直接运行阳性输入可能导致进程永久等待。
 
 ## 预期如何确定
 
@@ -26,16 +26,16 @@
 ```powershell
 .\gradlew.bat :analyzer:test --tests deadlock.bench.ProtocolCorrectnessTest
 .\gradlew.bat :analyzer:installDist
-& .\analyzer\build\install\analyzer\bin\analyzer.bat analyze benchmarks/protocols/ReacquireTrio.java --shared
-& .\analyzer\build\install\analyzer\bin\analyzer.bat analyze benchmarks/protocols/ReacquireTrio.java --shared --input 0=57
+& .\analyzer\build\install\analyzer\bin\analyzer.bat analyze benchmarks/protocols/ReacquireTrio.java
+& .\analyzer\build\install\analyzer\bin\analyzer.bat analyze benchmarks/protocols/ReacquireTrio.java --input 0=57
 python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --protocols
 ```
 
-JPF 对照覆盖 16 个固定输入。按上表推理，预期 8 次全局停顿和 8 次正常结束。两个环形程序中的环外线程也会结束或阻塞，因此 JPF 在这里能观察到两类阳性。共享版仍需分开给出 6 个全局阻塞与 2 个等待环，并通过具体重放。
+JPF 对照覆盖 16 个固定输入。按上表推理，预期 8 次全局停顿和 8 次正常结束。两个环形程序中的环外线程也会结束或阻塞，因此 JPF 在这里能观察到两类阳性。分析器仍需分开给出 6 个全局阻塞与 2 个等待环，并通过具体重放。
 
 ## 保留的差异
 
-固定版本的 JPF 在 16 次定值对照中有 15 次与清单一致。`TwinWake(13)` 的 JPF 终态显示两名线程都处于 `WAITING`，而共享版和清单均判定为界内未发现死锁。脚本保留这个不一致，并以非零状态退出。
+固定版本的 JPF 在 16 次定值对照中有 15 次与清单一致。`TwinWake(13)` 的 JPF 终态显示两名线程都处于 `WAITING`，而分析器和清单均判定为界内未发现死锁。脚本保留这个不一致，并以非零状态退出。
 
 主线程持有 `gate` 并启动第二名线程，只有主线程登记等待并释放锁后，第二名线程才能进入。第二名线程同样持有 `gate` 再启动通知者。因此首次通知前有两名等待者。在题设下，[Java 语言规范 §17.2.2](https://docs.oracle.com/javase/specs/jls/se17/html/jls-17.html#jls-17.2.2) 要求一次 `notify()` 从非空等待集中选出并移除一名线程。通知者两次单播之间一直持锁，第一次选中的线程无法重新进入等待集，第二次必定唤醒剩下的一名线程。
 

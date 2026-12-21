@@ -75,7 +75,7 @@ final class ReferenceChoices {
         var producer = dependencies.get(write.value);
         if (producer != null && producer.get(reader.slot)) return;
         if (reader.seen.add(write.value)) {
-            if (work.size() >= 200_000) throw new IllegalStateException("Shared Java reference expansion limit");
+            if (work.size() >= 200_000) throw new IllegalStateException("Java reference expansion limit");
             work.add(() -> reader.resume.accept(write.value));
         }
     }

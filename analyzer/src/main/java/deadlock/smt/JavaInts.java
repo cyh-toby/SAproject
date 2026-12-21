@@ -29,7 +29,7 @@ final class JavaInts {
     private final BooleanFormulaManager bool;
     private final List<BitvectorFormula> inputs = new ArrayList<>();
     private final Map<Expr, BitvectorFormula> cache = new IdentityHashMap<>();
-    private Map<Expr, BooleanFormula> predicates;
+    private final Map<Expr, BooleanFormula> predicates = new IdentityHashMap<>();
     private final BitvectorFormula zero;
     private final BitvectorFormula one;
 
@@ -59,15 +59,10 @@ final class JavaInts {
         }
     }
 
-    // Already asserted blockers remain in the prover.
-    void clearExpressionCache() {
-        cache.clear();
-        if (predicates != null) predicates.clear();
-    }
-
     void dropReads(int arity) {
         inputs.subList(arity, inputs.size()).clear();
-        clearExpressionCache();
+        cache.clear();
+        predicates.clear();
     }
 
     void reserveReads(SharedGraph compiled) throws InterruptedException {
@@ -101,14 +96,10 @@ final class JavaInts {
         return model.evaluate(formulas.substitute(condition, defaults));
     }
 
-    void useBooleanGuards() {
-        if (predicates == null) predicates = new IdentityHashMap<>();
-    }
-
     // For merged paths keep unions and intersections in Boolean logic. Avoid
     // turning a large disjunction of predicates into a chain of 32-bit ITEs.
     BooleanFormula guard(Expr expr) throws InterruptedException {
-        if (predicates == null || expr.op() == Expr.Op.CONST) return nonzero(expr);
+        if (predicates.containsKey(expr)) return predicates.get(expr);
         var work = new ArrayDeque<Expr>();
         work.push(expr);
         while (!work.isEmpty()) {
@@ -117,7 +108,12 @@ final class JavaInts {
             if (predicates.containsKey(node)) continue;
             var op = node.op();
             if (op != Expr.Op.LAND && op != Expr.Op.LOR && op != Expr.Op.NOT) {
-                predicates.put(node, nonzero(node));
+                var test = switch (op) {
+                    case CONST -> bool.makeBoolean(node.value() != 0);
+                    case EQ, NE, LT, LE, GT, GE -> compare(op, encode(node.args().get(0)), encode(node.args().get(1)));
+                    default -> bool.not(bv.equal(encode(node), zero));
+                };
+                predicates.put(node, test);
                 continue;
             }
             var left = node.args().get(0);
@@ -135,9 +131,16 @@ final class JavaInts {
         return predicates.get(expr);
     }
 
-    private BooleanFormula nonzero(Expr expr) throws InterruptedException {
-        return expr.op() == Expr.Op.CONST ? bool.makeBoolean(expr.value() != 0)
-                : bool.not(bv.equal(encode(expr), zero));
+    private BooleanFormula compare(Expr.Op op, BitvectorFormula a, BitvectorFormula b) {
+        return switch (op) {
+            case EQ -> bv.equal(a, b);
+            case NE -> bool.not(bv.equal(a, b));
+            case LT -> bv.lessThan(a, b, true);
+            case LE -> bv.lessOrEquals(a, b, true);
+            case GT -> bv.greaterThan(a, b, true);
+            case GE -> bv.greaterOrEquals(a, b, true);
+            default -> throw new IllegalArgumentException("Expected comparison: " + op);
+        };
     }
 
     BooleanFormula equal(Expr a, Expr b) throws InterruptedException {
@@ -199,12 +202,7 @@ final class JavaInts {
             case SHR, USHR -> bv.shiftRight(a, bv.and(b, number(31)), expr.op() == Expr.Op.SHR);
             case I2B -> bv.extend(bv.extract(a, 7, 0), 24, true);
             case I2C, I2S -> bv.extend(bv.extract(a, 15, 0), 16, expr.op() == Expr.Op.I2S);
-            case EQ -> flag(bv.equal(a, b));
-            case NE -> flag(bool.not(bv.equal(a, b)));
-            case LT -> flag(bv.lessThan(a, b, true));
-            case LE -> flag(bv.lessOrEquals(a, b, true));
-            case GT -> flag(bv.greaterThan(a, b, true));
-            case GE -> flag(bv.greaterOrEquals(a, b, true));
+            case EQ, NE, LT, LE, GT, GE -> flag(compare(expr.op(), a, b));
             case NOT -> flag(bv.equal(a, zero));
             case ITE -> bool.ifThenElse(bv.equal(a, zero), cache.get(args.get(2)), b);
         };

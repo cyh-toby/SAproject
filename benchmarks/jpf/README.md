@@ -1,89 +1,58 @@
-# 用 Java Pathfinder 独立检查原生 Java 基准
+# 用 Java Pathfinder 独立核对具体输入
 
-对[手写基准](../java/README.md)的 28 个类做了 55 次具体输入对照。两套工具与预期标签 **55/55 一致**，JPF 各次搜索累计报告 14,920 个新状态。[逐项结果](results.tsv)包括具体输入、预期标签、两套工具的判定和每次搜索的新状态数。
+我们把 7 组原生 Java 基准编译成字节码，给本项目和 Java Pathfinder（JPF）传入相同的参数。对 292 个不同的程序与输入组合，分析器的判定全部符合预期，其中 291 项与 JPF 一致。唯一的分歧来自 `TwinWake(13)` 中对两名等待者连续调用 `notify()` 的处理。
 
-| 被测入口 | 查询 | 有环 | 无环 | 未知或不一致 |
-|---|---:|---:|---:|---:|
-| 标准主方法，零参数 | 10 | 5 | 5 | 0 |
-| 标准主方法，两个命令行参数 | 5 | 1 | 4 | 0 |
-| 标量主方法，两个或三个整数 | 40 | 8 | 32 | 0 |
-| 合计 | 55 | 14 | 41 | 0 |
+## 实测结果
 
-这 55 项由 [cases.tsv](../java/cases.tsv) 中的 10 项零参数入口和 [fixed.tsv](../java/fixed.tsv) 中的全部 45 项定值查询组成。它们与日常回归重叠。例如 `ThreeWayCycle(53,3,38)` 可成环，换成 `53,3,39` 则无环。JPF 只验证给定的参数组合，符号域里其他输入的结论仍需单独验证。
+表中的有环、全局阻塞和无环分别对应分析器的 `DEADLOCK`、`GLOBAL_BLOCKED` 和 `NO_DEADLOCK_WITHIN_BOUNDS`。[汇总表](../results/jpf.tsv)同时记录了每组查询的数量、与预期一致的项数及分析器 JAR 的 SHA-256。每组的明细列出了具体参数、两边的结论和 JPF 探索的新状态数。
 
-## 全局共享变量
+| 基准 | 有环 | 全局阻塞 | 无环 | 与 JPF 一致 | 新状态数 | 明细 |
+|---|---:|---:|---:|---:|---:|---|
+| [手写 Java 程序](../java/README.md) | 14 | 0 | 41 | 55 / 55 | 14,920 | [结果](results.tsv) |
+| [全局变量](../shared/README.md) | 3 | 0 | 8 | 11 / 11 | 575 | [结果](shared.tsv) |
+| [可变共享堆](../heap/README.md) | 8 | 0 | 24 | 32 / 32 | 613 | [结果](heap.tsv) |
+| [等待与通知](../wait/README.md) | 3 | 5 | 24 | 32 / 32 | 1,024 | [结果](wait.tsv) |
+| [双参数与成对反例](../paired/README.md) | 4 | 0 | 22 | 26 / 26 | 4,338 | [结果](paired.tsv) |
+| [多轮监视器协议](../protocols/README.md) | 2 | 6 | 8 | 15 / 16 | 245 | [结果](protocols.tsv) |
+| [版本与引用的联合取值](../routing/README.md) | 24 | 0 | 96 | 120 / 120 | 35,560 | [结果](routing.tsv) |
+| **合计** | **58** | **11** | **223** | **291 / 292** | **57,275** | |
 
-另用 `--shared` 分析[共享变量样例](../shared/README.md)中的 6 个类。[11 组定值结果](shared.tsv)均与 JPF 和预期一致，JPF 累计报告 575 个新状态。3 组触发输入形成两线程等待环。将同样的输入用于对应反例，或改变正例的输入使其中一个条件不成立，其余 8 组都无环。
+手写组覆盖 28 个类，包括 [10 个零参数入口](../java/cases.tsv)和 [45 项固定输入](../java/fixed.tsv)。全局变量组给正例和反例输入相同的触发值，再单独修改正例中的一个参数，检查相应的等待环是否消失。其余各组使用各自的 `fixed.tsv` 清单。这里每个程序与输入组合只计一次，和回归测试重叠的查询也按这一口径统计。
 
-| 正例 | 有环输入 | 同输入无环对照 | 正例的无环输入 |
-|---|---|---|---|
-| `FlagOrder` | `73,-31` | `FlagAfterLock` | `73,-30`、`72,-30` |
-| `ReadyJoin` | `17,18` | `ReadyAfterJoin` | `16,18`、`17,19` |
-| `ArrayJoin` | `42` | `ArrayOverwrite` | `41` |
+## 如何核对
 
-共享版的核验还要求每次报告标明顺序一致性模型，且阳性重放中能找到共享读对应的写事件。数组样例都访问下标 1，只检验写入和覆盖的顺序。
+[脚本](compare.py)为每个基准编译一次被测类。JPF 从 `main(String[])` 启动，对标量入口，脚本生成临时适配器来解析整数并调用原方法。分析器用 `--input` 固定相同的整数，保持默认分析界限。两者分别搜索这一组输入下的线程交错。
 
-## 可变共享堆
+分析器先按原始标签核验。每份报告都应标明顺序一致性内存模型。阳性报告还要给出一致的输入、等待环长度或全局阻塞信息，以及重放成功的标记。全局变量、共享堆和版本路由组还检查重放中是否记录了读事件对应的写事件。
 
-[共享堆基准](../heap/README.md)的 16 个标准入口各测试两组具体输入。[32 次对照](heap.tsv)全部一致，8 次有环、24 次无环。JPF 共报告 613 个新状态。所有有环输入都是共享版符号查询得到的触发值。JPF 检查这批给定输入的线程交错，不能由 32 次检查推出整个整数域的完备性。
+JPF 的 `NotDeadlockedProperty` 在整个程序无法推进时报告死锁。所选程序里，等待环外的线程可以结束或最终阻塞。因此与 JPF 对照时，把本项目的有环和全局阻塞都算作阳性。JPF 判为无环要求搜索结束、有终止状态、无错误且未触及搜索限制。未知、异常、超时和不一致都会使脚本返回非零状态。
 
-## 等待与通知
+## TwinWake 的分歧
 
-[16 个等待与通知程序](../wait/README.md)各测两个具体参数，[32/32 次结果](wait.tsv)都与预期相符。JPF 给出 8 次死锁和 24 次正常完成。在这批程序上，8 次死锁分别对应共享版 5 次 `GLOBAL_BLOCKED` 和 3 次 `DEADLOCK`。脚本分别校验两种标签，只有在与 JPF 对照时合并。对一般程序，JPF 的全局停顿和分析器的局部锁环可以不同。
+[TwinWake](../protocols/TwinWake.java) 让两名线程在同一个监视器上等待，由第三名线程持锁发送通知。根据 [JLS §17.2.2](https://docs.oracle.com/javase/specs/jls/se17/html/jls-17.html#jls-17.2.2)，每次 `notify()` 都会从非空等待集中选中并移除一名线程。通知者一直持锁，已移出的线程要等它释放锁后才能继续执行。
 
-## 新增的正确性对照
+| 输入 | 通知次数 | 分析器与 JVM 实测 | JPF 终态 |
+|---|---:|---|---|
+| 12 | 1 | 仍有一名等待者，全局阻塞 | 仍有两名等待者，全局阻塞 |
+| 13 | 2 | 等待集为空，全部结束 | 仍有两名等待者，全局阻塞 |
 
-| 样例 | 分析模式 | 判定一致 / 定值查询 | 结果表 |
-|---|---|---:|---|
-| [双参数与成对反例](../paired/README.md) | 轻量版 | 26 / 26 | [轻量](paired.tsv) |
-| 同一组双参数反例 | 共享版 | 26 / 26 | [共享](paired-shared.tsv) |
-| [多轮监视器协议](../protocols/README.md) | 共享版 | 15 / 16 | [协议](protocols.tsv) |
-| [版本与引用的联合取值](../routing/README.md) | 共享版 | 120 / 120 | [路由](routing.tsv) |
+[监听器](NotifyAudit.java)记录了[固定版本的 JPF](https://github.com/javapathfinder/jpf-core/tree/6964d9b27065a778b988ebf619e8c66b9a797ec5)在两次通知后的等待集。JPF 的[多等待者分支](https://github.com/javapathfinder/jpf-core/blob/6964d9b27065a778b988ebf619e8c66b9a797ec5/src/main/gov/nasa/jpf/vm/ElementInfo.java#L1860-L1912)使用当前线程选择器给出的线程。该版本[先执行通知，再尝试设置调度选择点](https://github.com/javapathfinder/jpf-core/blob/6964d9b27065a778b988ebf619e8c66b9a797ec5/src/peers/gov/nasa/jpf/vm/JPF_java_lang_Object.java#L155-L173)。实测中选择器始终指向通知者 T2，等待者 T0、T1 都留在等待集里。因此输入 12 的二元判定相同而终态不同，输入 13 的二元判定也不同。表中保留了这条分歧。
 
-新增 162 个不同的程序和输入组合，形成 188 次比较。计入前四组的 130 次比较，总共 292 个不同组合、318 次比较，317 次一致。这里没有计入上游公开基准。符号输入和部分固定参数的正确性还由各测试自己的数学推导和枚举检查。
+[独立 JVM 复核](TwinWakeAudit.java)对每个输入运行 500 轮，全部符合规范推导。[复核记录](notify-audit.txt)包括 JVM 统计和 JPF 的等待集轨迹。
 
-### 为什么保留 TwinWake 的分歧
+## 运行方法
 
-[TwinWake](../protocols/TwinWake.java) 让两名线程在同一监视器上先后进入等待，第三名线程持锁连续发出通知。根据 [JLS §17.2.2](https://docs.oracle.com/javase/specs/jls/se17/html/jls-17.html#jls-17.2.2)，每次单播必须从非空等待集中选中并移除一名线程。在两次通知之间，已移出的线程不能重新取得锁。输入 12 仅通知一次，预期剩一人。输入 13 通知两次，预期无人等待。
-
-[只读监听器](NotifyAudit.java)记录到[固定版本的 JPF](https://github.com/javapathfinder/jpf-core/tree/6964d9b27065a778b988ebf619e8c66b9a797ec5)在两个输入上都保留了两名等待者。检查[多等待者分支](https://github.com/javapathfinder/jpf-core/blob/6964d9b27065a778b988ebf619e8c66b9a797ec5/src/main/gov/nasa/jpf/vm/ElementInfo.java#L1860-L1912)时可以看到，该分支使用当前线程选择器的选择。实测两次通知时它都指向正在发出通知的 T2，而等待者是 T0、T1。该版本[先调用通知逻辑，再尝试设置调度选择点](https://github.com/javapathfinder/jpf-core/blob/6964d9b27065a778b988ebf619e8c66b9a797ec5/src/peers/gov/nasa/jpf/vm/JPF_java_lang_Object.java#L155-L173)。这解释了本次执行中等待集没有缩小的现象。
-
-因此，12 的**二元判定相同，但终态不同**。13 的二元判定也不同。保留原程序、清单与原始 `false` 行，[复核记录](notify-audit.txt)包含两个输入的等待集轨迹及[真实 JVM 采样](TwinWakeAudit.java)。后者在记录观察结果之后才中断并回收残留线程。观察 500 轮均符合规范推导，不能由此证明所有 Java 程序的正确性。
-
-## 如何运行
-
-在仓库根目录执行下列命令。实测环境为 Windows x64、Temurin 17.0.20.1+1、Python 3 和 Git。请将同一套较新的 JDK 17 的 `java` 和 `javac` 放在 PATH 前面。JPF 使用 JDK 内部接口，在本机旧版 JDK 17.0.4.1 上因缺少 `JavaSecurityPropertiesAccess` 无法编译。
+在仓库根目录运行以下命令。实测环境为 Windows x64、Temurin 17.0.20.1+1、Python 3 和 Git。请将同一套较新的 JDK 17 的 `java` 和 `javac` 放在 PATH 前面。JPF 用到了 JDK 内部接口，本机较早的 JDK 17.0.4.1 缺少 `JavaSecurityPropertiesAccess`。
 
 ```powershell
 git clone --no-checkout --single-branch --branch java-17 https://github.com/javapathfinder/jpf-core.git build/jpf-java17
 .\gradlew.bat :analyzer:installDist
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17
-```
-
-已有含[固定提交](https://github.com/javapathfinder/jpf-core/tree/6964d9b27065a778b988ebf619e8c66b9a797ec5)的仓库时可复用。脚本从 Git 对象提取并编译该版本的 JPF，仅在临时目录内生成配置。默认结果目录为 `analyzer/build/benchmarks/jpf/`，包含 `results.tsv`、`jpf.log` 和 `taie.log`。可用 `--out` 改路径，用 `--timeout` 调整每套工具的批处理限时，默认 300 秒。
-
-单独运行共享版对照时，脚本会向分析器传递 `--shared`，结果保存在 `analyzer/build/benchmarks/jpf-shared/`。
-
-```powershell
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --shared-demos
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --heap
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --wait
-```
-
-第二条命令读取 [heap/fixed.tsv](../heap/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-heap/`。第三条读取 [wait/fixed.tsv](../wait/fixed.tsv)，输出在 `analyzer/build/benchmarks/jpf-wait/`。
-
-新增四次比较可以分别执行。协议组会因上述 1 个已复核分歧返回非零状态，脚本没有豁免任何不一致。最后一条独立记录通知轨迹，运行原始 `TwinWake` 的两个输入，并在独立 JVM 中设置超时。
-
-```powershell
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --paired
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --paired-shared
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --routing --timeout 650
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --protocols
+python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --all --jobs 2 --timeout 850
 python -B benchmarks/jpf/audit_notify.py --jpf build/jpf-java17
 ```
 
-## 判定方法和边界
+已有包含固定提交的 JPF 仓库时可跳过克隆。脚本只编译一次 JPF，在临时目录内生成配置。[批处理入口](Batch.java)分别调用两套工具的公开命令行入口。每次分析仍由独立工作 JVM 执行，默认限时 30 秒。`--timeout` 单独控制每组中每套工具的批处理时限，默认 300 秒。`--jobs` 控制同时运行的组数，默认为 1。
 
-- [脚本](compare.py) 用 JDK 17 将被测类编译一次。两套工具读取同一份字节码。对于标量入口，JPF 通过临时生成的 `main(String[])` 解析整数并直接调用被测方法，Tai-e 通过 `--input` 绑定相同整数。[批处理入口](Batch.java) 分别调用两套工具的命令行入口。项目启动器为每次分析创建一个工作 JVM，单次分析的 30 秒时限与脚本的整批时限独立。
-- JPF 使用默认深度优先搜索。只认 `NotDeadlockedProperty` 报告的死锁。判无环要求搜索完成、有终止状态、无错误且没有触及搜索限制。异常、超时和报告不完整均使核验失败。Tai-e 保持默认界限，阳性还核对输入、等待环长度与重放标记。任何未知或不一致都会令脚本以非零状态退出。
-- JPF 检查全局无法推进的死锁，Tai-e 搜索局部循环等待。这里选取的有限程序中，环外线程可以结束或最终阻塞，所有给定输入都在默认展开界限内。表中将 JPF 正常搜索完成且无死锁统一记录为 `NO_DEADLOCK_WITHIN_BOUNDS`，以便比较这批特定输入。
+全量运行在 `analyzer/build/benchmarks/jpf-all/` 下生成 `jpf.tsv`，各组子目录包含 `results.tsv`、`jpf.log` 和 `taie.log`。可用 `--out` 修改输出目录。由于协议组保留了上述分歧，全量运行会在写出汇总后以状态码 1 退出。
+
+单独运行手写组时省略 `--all`。其余各组依次使用 `--memory`、`--heap`、`--wait`、`--paired`、`--protocols` 或 `--routing`。

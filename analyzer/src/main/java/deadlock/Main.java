@@ -72,19 +72,17 @@ public final class Main {
     }
 
     @Command(name = "analyze", mixinStandardHelpOptions = true, showDefaultValues = true,
-            description = "Search for a circular wait or shared-mode global blockage and replay the witness.")
+            description = "Search for a circular wait or global blockage and replay the witness.")
     void analyze(@Parameters(index = "0", paramLabel = "SOURCE_OR_CLASSES",
                          description = "Single Java source or root directory of compiled classes.") Path classes,
                  @Parameters(index = "1", arity = "0..1", paramLabel = "ENTRY",
                          description = "Entry class or full static signature. Optional for a single source.") String signature,
-                 @Option(names = "--shared",
-                         description = "Use SMT to model the SC shared heap and Object.wait/notify/notifyAll.") boolean shared,
                  @Option(names = "--arg-count", defaultValue = "-1", paramLabel = "N",
                          description = "Number of symbolic main(String[]) arguments. -1 for automatic discovery.") int argCount,
                  @Option(names = "--max-call-depth", defaultValue = "4", paramLabel = "N",
                          description = "Nested ordinary calls per thread.") int callDepth,
                  @Option(names = "--max-iterations", defaultValue = "" + Bounds.DEFAULT_MAX_ITERATIONS, paramLabel = "N",
-                         description = "Total ordinary loop entries. In shared mode, pure wait loops deepen separately.") int iterations,
+                         description = "Total ordinary loop entries. Pure wait loops deepen separately.") int iterations,
                  @Option(names = "--max-thread-depth", defaultValue = "3", paramLabel = "N",
                          description = "Creation depth, starting at zero.") int threadDepth,
                  @Option(names = "--max-threads", defaultValue = "16", paramLabel = "N",
@@ -107,11 +105,9 @@ public final class Main {
             Analyzer.Result result;
             try {
                 var root = source == null ? classes : source.classes();
-                var program = shared ? TaiEFrontend.loadShared(root, signature, argCount)
-                        : TaiEFrontend.load(root, signature, argCount);
+                var program = TaiEFrontend.load(root, signature, argCount);
                 signature = program.entry();
-                result = shared ? Analyzer.analyzeShared(program, bounds, fixed, timeout)
-                        : Analyzer.analyze(program, bounds, fixed, timeout);
+                result = Analyzer.analyze(program, bounds, fixed, timeout);
             } catch (RuntimeException | LinkageError e) {
                 result = new Analyzer.Result(Analyzer.Status.UNKNOWN, "Front end failed: " + e,
                         null, null, List.of(), 0, 0);

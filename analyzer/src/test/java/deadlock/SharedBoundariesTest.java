@@ -138,7 +138,7 @@ class SharedBoundariesTest {
 
     private static Analyzer.Result analyze(String name, Bounds bounds, Map<Integer, Integer> fixed) {
         var entry = TaiEFrontend.load(classes, "boundaries." + name);
-        return Analyzer.analyzeShared(entry, bounds, fixed, 10_000);
+        return Analyzer.analyze(entry, bounds, fixed, 10_000);
     }
 
     private static void noRing(Analyzer.Result result) {

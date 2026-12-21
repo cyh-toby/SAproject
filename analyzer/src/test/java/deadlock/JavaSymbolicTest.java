@@ -114,10 +114,18 @@ class JavaSymbolicTest {
                 class Gap {
                     static void unsupported() throws Exception {
                         Object gate = new Object();
-                        synchronized (gate) { gate.wait(); }
+                        synchronized (gate) { gate.wait(1L); }
                     }
                     public static void main(int x) throws Exception {
                         if (x == 503) unsupported();
+                    }
+                }
+                class SingleWait {
+                    public static void main(int x) throws Exception {
+                        if (x == 503) {
+                            Object gate = new Object();
+                            synchronized (gate) { gate.wait(); }
+                        }
                     }
                 }
                 class InfeasibleGap {
@@ -306,6 +314,15 @@ class JavaSymbolicTest {
     @Test
     void anEvenInputCannotAliasTheSecondArrayElement() {
         noRing(analyze(entry("Indexed", "int"), Map.of(0, -2)));
+    }
+
+    @Test
+    void aReachableUntimedWaitCanBlockTheWholeProgram() {
+        var result = symbolic("SingleWait");
+        assertEquals(GLOBAL_BLOCKED, result.status(), result.reason());
+        assertEquals(List.of(503), result.witness().inputs());
+        assertEquals(1, result.witness().blocked().size());
+        noRing(analyze(entry("SingleWait", "int"), Map.of(0, 0)));
     }
 
     @Test

@@ -4,7 +4,6 @@ import deadlock.model.Expr;
 import deadlock.model.SourceSite;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.cfg.CFG;
-import pascal.taie.analysis.graph.cfg.CFGEdge;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.ArrayLengthExp;
 import pascal.taie.ir.exp.BinaryExp;
@@ -63,8 +62,7 @@ final class JavaFrame {
     private final JavaDecisions path;
     private Stmt previous;
     Stmt stmt;
-    // Only used by the shared pass. Retries belong to one dynamic loop,
-    // not to the rest of this method or to later calls to the same code.
+    // A retry count belongs to one dynamic wait loop in this invocation.
     int waitIterations;
 
     JavaFrame(Code code, Target target, List<Integer> calls, JavaDecisions path) {
@@ -117,22 +115,10 @@ final class JavaFrame {
         throw unsupported("missing normal edge to " + stmt);
     }
 
+    /** If and switch successors are forked explicitly by the work list. */
     void advance() {
-        if (stmt instanceof SwitchStmt select) {
-            var key = integer(value(select.getVar()));
-            previous = stmt;
-            stmt = select.getDefaultTarget();
-            for (var arm : select.getCaseTargets()) {
-                if (path.test(Expr.of(EQ, key, Expr.constant(arm.first())))) {
-                    stmt = arm.second();
-                    break;
-                }
-            }
-            return;
-        }
-        boolean branch = stmt instanceof If test && path.test(binary(test.getCondition()));
         for (var edge : code.cfg.getOutEdgesOf(stmt)) {
-            if (code.cfg.isExit(edge.target()) || (edge.getKind() == CFGEdge.Kind.IF_TRUE) != branch) continue;
+            if (code.cfg.isExit(edge.target())) continue;
             jump(edge.target());
             return;
         }
@@ -141,7 +127,7 @@ final class JavaFrame {
 
     Expr binary(BinaryExp exp) {
         Object a = value(exp.getOperand1()), b = value(exp.getOperand2());
-        return binary(exp, operator(exp), LightMemory.use(a), LightMemory.use(b));
+        return binary(exp, operator(exp), a, b);
     }
 
     private static Expr.Op operator(BinaryExp exp) {
@@ -171,8 +157,7 @@ final class JavaFrame {
 
     Object convert(Type target, Var from) {
         var v = value(from);
-        // A guaranteed upcast (including a store into Object[]) cannot
-        // throw. Preserve the read provenance until the eventual consumer.
+        // A guaranteed upcast (including a store into Object[]) cannot throw.
         if (target instanceof ReferenceType && from.getType() instanceof ReferenceType
                 && World.get().getTypeSystem().isSubtype(target, from.getType())) return v;
         return checked(target, v);
@@ -180,12 +165,11 @@ final class JavaFrame {
 
     static Object checked(Type type, Object value) {
         if (type instanceof ReferenceType) {
-            value = LightMemory.use(value);
             if (value == Null.VALUE || World.get().getTypeSystem().isSubtype(type, ref(value).type)) return value;
             throw unsupported("invalid reference conversion to " + type);
         }
-        var x = integer(LightMemory.raw(value));
-        var converted = switch (type.getName()) {
+        var x = integer(value);
+        return switch (type.getName()) {
             case "int" -> x;
             case "boolean" -> Expr.of(AND, x, Expr.ONE);
             case "byte" -> Expr.of(I2B, x);
@@ -193,7 +177,6 @@ final class JavaFrame {
             case "char" -> Expr.of(I2C, x);
             default -> throw unsupported("primitive conversion to " + type);
         };
-        return LightMemory.derived(converted, value, null);
     }
 
     void local(JavaHeap heap) {
@@ -202,17 +185,9 @@ final class JavaFrame {
         } else if (stmt instanceof Copy copy) {
             locals.put(copy.getLValue(), value(copy.getRValue()));
         } else if (stmt instanceof Binary bin) {
-            var exp = bin.getRValue();
-            var a = value(exp.getOperand1());
-            var b = value(exp.getOperand2());
-            var op = operator(exp);
-            if (op == DIV || op == REM) LightMemory.use(b);
-            var result = binary(exp, op, LightMemory.raw(a), LightMemory.raw(b));
-            locals.put(bin.getLValue(), LightMemory.derived(result, a, b));
+            locals.put(bin.getLValue(), binary(bin.getRValue()));
         } else if (stmt instanceof Unary unary && unary.getRValue() instanceof NegExp neg) {
-            var arg = value(neg.getOperand());
-            var result = Expr.of(NEG, integer(LightMemory.raw(arg)));
-            locals.put(unary.getLValue(), LightMemory.derived(result, arg, null));
+            locals.put(unary.getLValue(), Expr.of(NEG, integer(value(neg.getOperand()))));
         } else if (stmt instanceof Unary unary && unary.getRValue() instanceof ArrayLengthExp array) {
             locals.put(unary.getLValue(), ref(value(array.getBase())).length);
         } else if (stmt instanceof Cast cast) {

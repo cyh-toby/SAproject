@@ -2,11 +2,13 @@
 
 import argparse
 import csv
+import hashlib
 import os
 import re
 import subprocess
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +16,7 @@ REV = "6964d9b27065a778b988ebf619e8c66b9a797ec5"  # jpf-core java-17
 DEAD = "DEADLOCK"
 BLOCKED = "GLOBAL_BLOCKED"
 CLEAR = "NO_DEADLOCK_WITHIN_BOUNDS"
+SUITES = ("java", "shared", "heap", "wait", "paired", "protocols", "routing")
 
 # Each control uses the positive example's triggering input. Then falsify
 # individual predicates in the positive example while preserving the others.
@@ -121,8 +124,11 @@ def execute(tool, work, out, timeout, commands, options, entry):
                               *options, "Batch", entry, listing], cwd=work,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        log.write_text("timeout\n", encoding="utf-8")
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or b""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        log.write_text(output + "\nbatch timeout\n", encoding="utf-8")
         return failed
     log.write_text(run.stdout, encoding="utf-8")
     reports = re.split(r"^=== INPUT [0-9]+ ===$", run.stdout, flags=re.M)[1:]
@@ -144,11 +150,11 @@ def jpf_result(report, target, values):
     return "UNKNOWN", states[1]
 
 
-def taie_result(report, name, values, cycle, shared, check_read, allow_blocked):
+def taie_result(report, name, values, cycle, check_read, allow_blocked):
     verdict = re.search(r"^(DEADLOCK|GLOBAL_BLOCKED|NO_DEADLOCK_WITHIN_BOUNDS)  <(\w+): void main\(", report, re.M)
     if not verdict or verdict[2] != name:
         return "UNKNOWN"
-    if shared != ("Java shared heap  memory=SC" in report):
+    if "Java heap  memory=SC  arrays=smashed" not in report:
         return "UNKNOWN"
     if verdict[1] in (DEAD, BLOCKED):
         if ("replay OK" not in report
@@ -164,14 +170,12 @@ def taie_result(report, name, values, cycle, shared, check_read, allow_blocked):
     return verdict[1]
 
 
-def compare(work, out, timeout, suite):
+def compare(core, work, out, timeout, suite):
     lib = ROOT / "analyzer/build/install/analyzer/lib"
     failures = 0
-    queries = catalog(work, "paired" if suite == "paired-shared" else suite)
-    shared = suite not in ("java", "paired")
+    queries = catalog(work, suite)
     check_read = suite in ("shared", "heap", "routing")
     allow_blocked = suite in ("wait", "protocols")
-    javac(Path(__file__).resolve().parent, work / "batch", [Path("Batch.java")])
     jpf_commands, taie_commands, targets = [], [], []
     for row in queries:
         name, inputs = row["class"], row["inputs"]
@@ -179,18 +183,17 @@ def compare(work, out, timeout, suite):
         adapter = (work / "targets" / f"Start{name}.class").exists()
         target = "Start" + name if adapter else name
         targets.append((target, values))
-        jpf_commands.append(["+site=site.properties", "+jpf-core.classpath=build/classes;build/classes/modules",
+        jpf_commands.append([f"+site={core / 'site.properties'}", "+jpf-core.classpath=build/classes;build/classes/modules",
                              "+classpath=targets", target, *values])
         cli = ["analyze", "targets", name]
-        if shared:
-            cli.append("--shared")
         if not adapter:
             cli += ["--arg-count", str(len(values))]
         if values:
             cli += ["--input", ",".join(f"{j}={v}" for j, v in enumerate(values))]
         taie_commands.append(cli)
-    jpf_options = ["-cp", "batch" + os.pathsep + "build/main"]
-    taie_options = [f"-Djava.library.path={lib}", "-cp", "batch" + os.pathsep + str(lib / "*")]
+    batch = str(core / "batch") + os.pathsep
+    jpf_options = ["-cp", batch + str(core / "build/main")]
+    taie_options = [f"-Djava.library.path={lib}", "-cp", batch + str(lib / "*")]
     jpf = execute("jpf", work, out, timeout, jpf_commands, jpf_options, "gov.nasa.jpf.JPF")
     taie = execute("taie", work, out, timeout, taie_commands, taie_options, "deadlock.Main")
     with (out / "results.tsv").open("w", encoding="utf-8", newline="") as f:
@@ -200,7 +203,7 @@ def compare(work, out, timeout, suite):
             name, inputs = row["class"], row["inputs"]
             target, values = targets[i]
             jp, states = jpf_result(jpf[i], target, values)
-            ta = taie_result(taie[i], name, values, row["cycle"], shared, check_read, allow_blocked)
+            ta = taie_result(taie[i], name, values, row["cycle"], check_read, allow_blocked)
             # JPF's NotDeadlockedProperty reports both kinds of stalled VM
             # as deadlock. The analyzer must still classify the witness exactly.
             expected = row["expected"]
@@ -210,8 +213,29 @@ def compare(work, out, timeout, suite):
             writer.writerow([name, inputs, row["expected"], jp, ta, states, str(match).lower()])
             f.flush()
             print(name, inputs, jp, ta, "OK" if match else "FAIL", flush=True)
-    print(f"{len(queries)} concrete queries, {failures} disagreements or incomplete checks")
+    print(f"{suite}: {len(queries)} concrete queries, {failures} disagreements or incomplete checks")
     return failures != 0
+
+
+def summarize(output, digest):
+    seen = set()
+    with (output / "jpf.tsv").open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
+        writer.writerow(["suite", "count", "agreement", "expected_match", "deadlock",
+                         "clear", "blocked", "states", "sha256"])
+        for suite in SUITES:
+            with (output / suite / "results.tsv").open(encoding="utf-8") as raw:
+                rows = list(csv.DictReader(raw, delimiter="\t"))
+            for row in rows:
+                key = row["class"], row["inputs"]
+                if key in seen:
+                    raise ValueError(f"Duplicate input in {suite}: {key}")
+                seen.add(key)
+            verdicts = [r["taie"] for r in rows]
+            states = sum(int(r["jpf_new_states"]) for r in rows if r["jpf_new_states"] != "-")
+            writer.writerow([suite, len(rows), sum(r["match"] == "true" for r in rows),
+                             sum(r["taie"] == r["expected"] for r in rows), verdicts.count(DEAD),
+                             verdicts.count(CLEAR), verdicts.count(BLOCKED), states, digest])
 
 
 if __name__ == "__main__":
@@ -219,19 +243,41 @@ if __name__ == "__main__":
     parser.add_argument("--jpf", type=Path, required=True, help=f"Local jpf-core repo containing {REV}")
     suites = parser.add_mutually_exclusive_group()
     parser.set_defaults(suite="java")
-    for suite in ("shared", "heap", "wait", "paired", "paired-shared", "protocols", "routing"):
-        flag = "shared-demos" if suite == "shared" else suite
-        mode = "light" if suite == "paired" else "shared"
+    for suite in SUITES[1:]:
+        flag = "memory" if suite == "shared" else suite
         suites.add_argument("--" + flag, action="store_const", dest="suite", const=suite,
-                            help=f"Check benchmarks/{suite.removesuffix('-shared')} in {mode} mode")
+                            help=f"Check benchmarks/{suite}")
+    suites.add_argument("--all", action="store_const", dest="suite", const="all",
+                        help="Check each suite once and write a combined jpf.tsv")
+    parser.add_argument("--jobs", type=int, default=1, help="Concurrent suites with --all")
     parser.add_argument("--out", type=Path, help="Override the per-suite report directory")
     parser.add_argument("--timeout", type=int, default=300, help="Per-tool timeout in seconds")
     args = parser.parse_args()
-    if not (ROOT / "analyzer/build/install/analyzer/lib/analyzer.jar").is_file():
+    jar = ROOT / "analyzer/build/install/analyzer/lib/analyzer.jar"
+    if not jar.is_file():
         parser.error("Build :analyzer:installDist first")
+    digest = hashlib.sha256(jar.read_bytes()).hexdigest()
     suite = "jpf" if args.suite == "java" else "jpf-" + args.suite
     output = (args.out or ROOT / "analyzer/build/benchmarks" / suite).resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
-        build_jpf(args.jpf.resolve(), Path(tmp))
-        raise SystemExit(int(compare(Path(tmp), output, args.timeout, args.suite)))
+        core = Path(tmp)
+        build_jpf(args.jpf.resolve(), core)
+        javac(Path(__file__).resolve().parent, core / "batch", [Path("Batch.java")])
+
+        def run(name):
+            work = core / name
+            work.mkdir()
+            out = output / name if args.suite == "all" else output
+            out.mkdir(exist_ok=True)
+            return compare(core, work, out, args.timeout, name)
+
+        if args.suite == "all":
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                # The largest suite runs first so smaller suites can finish alongside it.
+                failures = list(pool.map(run, sorted(SUITES, key=lambda name: name != "routing")))
+            if hashlib.sha256(jar.read_bytes()).hexdigest() != digest:
+                raise RuntimeError("Analyzer changed during the run")
+            summarize(output, digest)
+            raise SystemExit(int(any(failures)))
+        raise SystemExit(int(run(args.suite)))

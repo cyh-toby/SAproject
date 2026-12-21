@@ -344,7 +344,7 @@ class SharedGlobalsTest {
     }
 
     private static Analyzer.Result analyze(String name, Map<Integer, Integer> fixed) {
-        return Analyzer.analyzeShared(entry(name), Bounds.DEFAULT, fixed, 10_000);
+        return Analyzer.analyze(entry(name), Bounds.DEFAULT, fixed, 10_000);
     }
 
     private static void noRing(Analyzer.Result result) {
@@ -436,7 +436,7 @@ class SharedGlobalsTest {
         int update = w.prefix().indexOf(writeOf(w, 1));
         assertTrue(w.prefix().indexOf(first) < update && update < w.prefix().indexOf(second));
         noRing(analyze("TwoReads", Map.of(0, 1)));
-        noRing(Analyzer.analyzeShared(entry("TwoReads"), new Bounds(4, 1, 3, 16), Map.of(), 10_000));
+        noRing(Analyzer.analyze(entry("TwoReads"), new Bounds(4, 1, 3, 16), Map.of(), 10_000));
     }
 
     @ParameterizedTest
@@ -498,7 +498,7 @@ class SharedGlobalsTest {
         assertEquals(1, read.arg());
         assertTrue(w.prefix().indexOf(write) < w.prefix().indexOf(join));
         assertTrue(w.prefix().indexOf(join) < w.prefix().indexOf(read));
-        assertEquals(write.eventId(), result.shared().accesses().get(read.eventId()).source());
+        assertEquals(write.eventId(), result.memory().accesses().get(read.eventId()).source());
     }
 
     @Test
@@ -516,10 +516,10 @@ class SharedGlobalsTest {
     }
 
     @Test
-    void theSameLoadedEntryCanUseEitherAnalysisWithoutLeakingState() {
+    void fixedArgumentsDoNotLeakBetweenQueriesOnTheSameEntry() {
         var p = entry("Visible");
-        assertEquals(UNKNOWN, Analyzer.analyze(p, Bounds.DEFAULT, Map.of(), 10_000).status());
-        ring(Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 10_000), 2, 42);
-        assertEquals(UNKNOWN, Analyzer.analyze(p, Bounds.DEFAULT, Map.of(), 10_000).status());
+        noRing(Analyzer.analyze(p, Bounds.DEFAULT, Map.of(0, 41), 10_000));
+        ring(Analyzer.analyze(p, Bounds.DEFAULT, Map.of(), 10_000), 2, 42);
+        noRing(Analyzer.analyze(p, Bounds.DEFAULT, Map.of(0, 41), 10_000));
     }
 }

@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * Topological order of a guarded DAG. Filtering by tid and true guards gives the
- * local trace for fixed inputs and, in shared mode, the values read so far.
+ * local trace for fixed inputs and the values read so far.
  */
 public record EventGraph(List<Input> inputs, List<Event> events, int threadCount,
                          List<ThreadInstance> threads, boolean javaThreads) {

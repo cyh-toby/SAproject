@@ -46,6 +46,28 @@ final class SharedHeap {
         globals = new HashSet<>(source.globals);
     }
 
+    /**
+     * Join two mutually exclusive snapshots. Shared writes remain guarded
+     * events. Only scalar bindings in an otherwise identical heap can differ.
+     */
+    SharedHeap merge(Expr guard, SharedHeap previous) {
+        if (this == previous) return this;
+        if (fields.size() != previous.fields.size() || !published.equals(previous.published)
+                || !staticRoots.equals(previous.staticRoots) || !globals.equals(previous.globals)
+                || !runnables.equals(previous.runnables) || !elements.equals(previous.elements)) return null;
+        var result = this;
+        for (var entry : fields.entrySet()) {
+            var value = entry.getValue();
+            var old = previous.fields.get(entry.getKey());
+            if (value == old) continue;
+            if (!(value instanceof Expr x) || !(old instanceof Expr y)) return null;
+            if (x.op() == Expr.Op.CONST && y.op() == Expr.Op.CONST && x.value() == y.value()) continue;
+            if (result == this) result = new SharedHeap(this);
+            result.fields.put(entry.getKey(), Expr.of(Expr.Op.ITE, guard, x, y));
+        }
+        return result;
+    }
+
     SharedHeap bind(Ref thread, Ref target) {
         var next = new SharedHeap(this);
         next.runnables.put(thread, target);

@@ -102,7 +102,7 @@ class VersionedRouteTest {
     }
 
     private static Program program() {
-        var p = TaiEFrontend.loadShared(classes, "VersionedRoute", -1);
+        var p = TaiEFrontend.load(classes, "VersionedRoute", -1);
         assertEquals(3, p.javaExpansion().inputs().size());
         return p;
     }
@@ -132,7 +132,7 @@ class VersionedRouteTest {
 
     private static void compare(Program entry, Map<Integer, Integer> fixed) {
         boolean hit = positives.stream().anyMatch(input -> input.matches(fixed));
-        var result = Analyzer.analyzeShared(entry, Bounds.DEFAULT, fixed, 30_000);
+        var result = Analyzer.analyze(entry, Bounds.DEFAULT, fixed, 30_000);
         assertEquals(hit ? DEADLOCK : NO_DEADLOCK_WITHIN_BOUNDS, result.status(), fixed + " " + result.reason());
         Candidate w = result.witness();
         if (!hit) {

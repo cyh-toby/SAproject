@@ -79,13 +79,25 @@ final class SharedMemory {
         return b.and(w.done, z.lessThan(w.time, r.time));
     }
 
-    // Every task in a shared graph has one possible birth. A descendant
-    // cannot supply a value to an ancestor before the first start on that chain.
-    private boolean startsAfter(Event w, Event r) {
-        for (var start = births.get(w.tid()); start != null; start = births.get(start.tid())) {
-            if (start.tid() == r.tid()) return r.id() < start.id();
+    // A Java task has one CREATE. Only use program order inside a thread
+    // and the start edge from a parent to a child, never global event ids.
+    private boolean precedes(Event a, Event b) {
+        for (var cursor = b; cursor != null; cursor = births.get(cursor.tid())) {
+            if (cursor.tid() == a.tid()) return a.id() < cursor.id();
         }
         return false;
+    }
+
+    // If the read executes, every unconditional store on its start chain
+    // must have executed. The latest exact alias hides all its predecessors.
+    private Access lastDefiniteWrite(Access read, List<Access> group) {
+        Access last = null;
+        for (var w : group) {
+            if (w.event.guard() == Expr.ONE && sameIndex(w.index, read.index)
+                    && precedes(w.event, read.event)
+                    && (last == null || precedes(last.event, w.event))) last = w;
+        }
+        return last;
     }
 
     void encode() throws InterruptedException {
@@ -102,17 +114,10 @@ final class SharedMemory {
             var group = writes.getOrDefault(graph.locations().get(r.event.id()).name(), List.of());
             var sources = new ArrayList<Access>();
             boolean summarized = false;
-            // Event ids are topological within one thread. Never use expansion
-            // order across threads, including when the writer is a later child.
-            int shadow = -1;
+            var shadow = lastDefiniteWrite(r, group);
             for (var w : group) {
-                if (w.event.tid() == r.event.tid() && w.event.id() < r.event.id()
-                        && w.event.guard() == Expr.ONE && sameIndex(w.index, r.index)) shadow = w.event.id();
-            }
-            for (var w : group) {
-                if (w.event.tid() == r.event.tid()
-                        && (w.event.id() > r.event.id() || w.event.id() < shadow)) continue;
-                if (startsAfter(w.event, r.event)) continue;
+                if (precedes(r.event, w.event)) continue;
+                if (shadow != null && precedes(w.event, shadow.event)) continue;
                 // Known different constant subscripts cannot be a source even
                 // in a large smashed array. Eliminate these before refinement.
                 if (w.index != null && r.index != null && w.index.op() == Expr.Op.CONST
@@ -129,14 +134,17 @@ final class SharedMemory {
                 // One definite alias: the sole write supplies the value iff
                 // it completed before this read. No "latest" clock is needed.
                 var w = sources.get(0);
-                var value = b.ifThenElse(earlier(w, r),
-                        ints.equal(r.event.arg(), w.event.arg()), ints.equal(r.event.arg(), Expr.ZERO));
+                var stored = ints.equal(r.event.arg(), w.event.arg());
+                var value = shadow != null ? stored
+                        : b.ifThenElse(earlier(w, r), stored, ints.equal(r.event.arg(), Expr.ZERO));
                 prover.addConstraint(b.implication(r.done, value));
                 continue;
             }
             var latest = z.makeVariable("last_" + r.event.id());
             var choices = new ArrayList<BooleanFormula>();
-            choices.add(b.and(z.equal(latest, initial), ints.equal(r.event.arg(), Expr.ZERO)));
+            if (shadow == null) {
+                choices.add(b.and(z.equal(latest, initial), ints.equal(r.event.arg(), Expr.ZERO)));
+            }
             for (var w : sources) {
                 shutdown.shutdownIfNecessary();
                 var before = earlier(w, r);

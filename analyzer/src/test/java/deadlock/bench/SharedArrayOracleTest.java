@@ -29,7 +29,7 @@ import static deadlock.model.Event.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Differential tests of array smashing and index refinement against actual JVM arrays. */
-@Tag("shared-benchmark")
+@Tag("memory-benchmark")
 @Isolated("Each benchmark directory defines a separate Tai-e World")
 class SharedArrayOracleTest {
     private record Sample(String name, String family, String init, String setup, String view,
@@ -184,7 +184,7 @@ class SharedArrayOracleTest {
         String query = fixed == null ? "entry" : fixed.toString();
         var selected = traces.stream().filter(t -> fixed == null || fixed == t.x).toList();
         var expected = selected.stream().anyMatch(t -> t.value == s.goal) ? DEADLOCK : NO_DEADLOCK_WITHIN_BOUNDS;
-        var result = Analyzer.analyzeShared(program, Bounds.DEFAULT, fixed == null ? Map.of() : Map.of(0, fixed), 10_000);
+        var result = Analyzer.analyze(program, Bounds.DEFAULT, fixed == null ? Map.of() : Map.of(0, fixed), 10_000);
         var w = result.witness();
         String error = "";
         try {
@@ -201,7 +201,7 @@ class SharedArrayOracleTest {
         }
         out.write(String.join("\t", s.name, s.family, query, expected.name(), result.status().name(),
                 w == null ? "0" : "" + w.cycle().size(), w == null ? "" : w.inputs().toString(),
-                "" + selected.size(), result.shared() == null ? "" : "" + result.shared().refinedReads(),
+                "" + selected.size(), result.memory() == null ? "" : "" + result.memory().refinedReads(),
                 "" + result.elapsedNanos() / 1000, "" + result.solverNanos() / 1000, "" + error.isEmpty(), error) + "\n");
     }
 
@@ -236,7 +236,7 @@ class SharedArrayOracleTest {
         }
         assertEquals(s.updates.size(), stores);
         assertNotNull(cell);
-        var address = result.shared().accesses().get(cell.eventId()).location();
+        var address = result.memory().accesses().get(cell.eventId()).location();
         int at = Integer.parseInt(address.substring(address.lastIndexOf('[') + 1, address.length() - 1));
         if (s.sharedIndex()) assertEquals(index, at);
         else beforeIndex = beforeCell;

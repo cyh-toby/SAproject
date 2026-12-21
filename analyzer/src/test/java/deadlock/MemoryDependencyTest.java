@@ -20,15 +20,15 @@ import static deadlock.Analyzer.Status.*;
 import static deadlock.model.Event.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** End-to-end checks for synchronization that is independent of shared values. */
+/** Check how cross-thread writes affect branches, lock identities and reachable exceptions. */
 @Isolated("Tai-e uses a global World")
-class LightSharingTest {
+class MemoryDependencyTest {
     @TempDir static Path classes;
 
     @BeforeAll
     static void compile() throws IOException {
-        var source = Files.writeString(classes.resolve("LightCases.java"), """
-                package light;
+        var source = Files.writeString(classes.resolve("DependencyCases.java"), """
+                package dependency;
 
                 // Adapt the UCLA Transfer protocol with a same-order control.
                 class Transfer {
@@ -349,9 +349,9 @@ class LightSharingTest {
     }
 
     private static Analyzer.Result analyze(String name, Map<Integer, Integer> fixed, Analyzer.Status expected) {
-        var result = Analyzer.analyze(TaiEFrontend.load(classes, "light." + name), Bounds.DEFAULT, fixed, 10_000);
+        var result = Analyzer.analyze(TaiEFrontend.load(classes, "dependency." + name), Bounds.DEFAULT, fixed, 10_000);
         assertEquals(expected, result.status(), result.reason());
-        assertNull(result.shared());
+        assertNotNull(result.memory());
         assertNotNull(result.graph(), result.reason());
         if (expected == DEADLOCK) assertNotNull(result.witness());
         else assertNull(result.witness());
@@ -361,32 +361,21 @@ class LightSharingTest {
 
     @Test
     void synchronizedUpdatesCanPrecedeAnOppositeLockOrder() {
-        var result = analyze("Transfer", Map.of(), DEADLOCK);
-        assertEquals(List.of(73), result.witness().inputs());
-        assertEquals(2, result.waits().size());
-        assertTrue(result.waits().stream().allMatch(w -> w.request().kind() == REQUIRE));
-        analyze("Transfer", Map.of(0, 0), NO_DEADLOCK_WITHIN_BOUNDS);
-    }
-
-    @Test
-    void sharedTransferPreservesInputsAndDoesNotGuessBalances() {
-        var p = TaiEFrontend.load(classes, "light.Transfer");
-        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT);
-        assertEquals(DEADLOCK, r.status(), r.reason());
+        var r = analyze("Transfer", Map.of(), DEADLOCK);
         assertEquals(List.of(73), r.witness().inputs());
         assertEquals(2, r.waits().size());
+        assertTrue(r.waits().stream().allMatch(w -> w.request().kind() == REQUIRE));
         // Slots may be allocated before slicing. The balance must not enter
         // the final scheduling query or the replay certificate.
         assertTrue(r.graph().events().stream().noneMatch(e -> e.kind() == READ || e.kind() == WRITE));
-        assertTrue(r.shared().accesses().isEmpty());
-        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
-                Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(0, 0), 10000).status());
+        assertTrue(r.memory().accesses().isEmpty());
+        analyze("Transfer", Map.of(0, 0), NO_DEADLOCK_WITHIN_BOUNDS);
     }
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 2, 3, 4, 5})
     void sharedInstanceUpdatesCannotInventWaitsOrZeroDivisors(int mode) {
-        var r = Analyzer.analyzeShared(TaiEFrontend.load(classes, "light.Observed"),
+        var r = Analyzer.analyze(TaiEFrontend.load(classes, "dependency.Observed"),
                 Bounds.DEFAULT, Map.of(0, mode), 10000);
         // Both possible balances (1 before book(), 8 afterwards) are
         // nonzero. No thread holds Observed.class while waiting for a.
@@ -396,8 +385,8 @@ class LightSharingTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"InstanceChoice", "LockChoice"})
-    void sharedHeapResolvesChoicesThatAreUnknownInLightMode(String name) {
-        var r = Analyzer.analyzeShared(TaiEFrontend.load(classes, "light." + name),
+    void workerReadsTheParentsWriteBeforeAcquiringTheMonitor(String name) {
+        var r = Analyzer.analyze(TaiEFrontend.load(classes, "dependency." + name),
                 Bounds.DEFAULT, Map.of(), 10000);
         assertEquals(DEADLOCK, r.status(), r.reason());
         assertEquals(2, r.waits().size());
@@ -405,36 +394,21 @@ class LightSharingTest {
         assertTrue(r.waits().stream().anyMatch(w -> w.request().kind() == REQUIRE && w.owner() == 0));
         var read = r.witness().prefix().stream().filter(s -> s.kind() == READ && s.tid() == 1)
                 .findFirst().orElseThrow();
-        int source = r.shared().accesses().get(read.eventId()).source();
+        int source = r.memory().accesses().get(read.eventId()).source();
         assertTrue(r.witness().prefix().stream().anyMatch(s -> s.eventId() == source
                 && s.kind() == WRITE && s.tid() == 0 && s.arg() == read.arg()));
     }
 
     @Test
     void sharedReferenceCopiedThroughAPrivateArrayCanSelectALock() {
-        var p = TaiEFrontend.load(classes, "light.ReferenceCopy");
-        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 10000);
-        assertEquals(DEADLOCK, r.status(), r.reason());
-        assertEquals(List.of(4), r.witness().inputs());
-        assertEquals(2, r.waits().size());
-        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
-                Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(0, 0), 10000).status());
-    }
-
-    @Test
-    void sharedModeFollowsTheWholeStaticInstanceAndArrayValueChain() {
-        var p = TaiEFrontend.load(classes, "light.OwnReads");
-        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 10000);
-        assertEquals(DEADLOCK, r.status(), r.reason());
-        assertEquals(List.of(23), r.witness().inputs());
-        assertEquals(2, r.waits().size());
-        assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
-                Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(0, 24), 10000).status());
+        checkGate("ReferenceCopy", 4);
+        analyze("ReferenceCopy", Map.of(0, 0), NO_DEADLOCK_WITHIN_BOUNDS);
+        analyze("ReferenceCopy", Map.of(0, 4), DEADLOCK);
     }
 
     @Test
     void omittingAnInstanceStoreStillEvaluatesItsRightHandSide() {
-        var r = Analyzer.analyzeShared(TaiEFrontend.load(classes, "light.RHS"),
+        var r = Analyzer.analyze(TaiEFrontend.load(classes, "dependency.RHS"),
                 Bounds.DEFAULT, Map.of(0, 0), 10000);
         assertEquals(DEADLOCK, r.status(), r.reason());
         assertTrue(r.waits().stream().anyMatch(w -> w.request().kind() == JOIN));
@@ -461,8 +435,7 @@ class LightSharingTest {
         assertEquals(List.of(73), r.witness().inputs());
         assertEquals(2, r.waits().size());
         assertTrue(r.waits().stream().allMatch(w -> w.request().kind() == REQUIRE));
-        // Failing to find an early cycle cannot discharge the original gap.
-        analyze("BlockedWriter", Map.of(0, 0), UNKNOWN);
+        analyze("BlockedWriter", Map.of(0, 0), NO_DEADLOCK_WITHIN_BOUNDS);
     }
 
     @Test
@@ -479,23 +452,16 @@ class LightSharingTest {
     void anInterveningLockRequestRemainsReachableBeforeTheFirstDependentBranch() {
         var r = analyze("BeforeUse", Map.of(), DEADLOCK);
         assertEquals(2, r.waits().size());
-        var worker = r.graph().events().stream().filter(e -> e.tid() == 1).toList();
-        assertEquals(REQUIRE, worker.get(0).kind());
-        assertEquals(CUT, worker.get(1).kind());
+        assertTrue(r.witness().cycle().stream().anyMatch(s -> s.tid() == 1 && s.kind() == REQUIRE));
+        assertTrue(r.witness().cycle().stream().anyMatch(s -> s.tid() == 0 && s.kind() == JOIN));
     }
 
     @Test
     void otherwiseIdenticalPathsArePartitionedByCrossThreadArrayAliases() {
-        analyze("DynamicAlias", Map.of(0, 0), UNKNOWN);
+        analyze("DynamicAlias", Map.of(0, 0), NO_DEADLOCK_WITHIN_BOUNDS);
         analyze("DynamicAlias", Map.of(0, 1), DEADLOCK);
         var any = analyze("DynamicAlias", Map.of(), DEADLOCK);
         assertEquals(1, any.witness().inputs().get(0) & 1);
-    }
-
-    @Test
-    void storingAnOpaqueReferenceDoesNotUseItAsAMonitor() {
-        analyze("ReferenceCopy", Map.of(0, 0), NO_DEADLOCK_WITHIN_BOUNDS);
-        analyze("ReferenceCopy", Map.of(0, 4), UNKNOWN);
     }
 
     private static void checkGate(String name, int trigger) {
@@ -510,12 +476,18 @@ class LightSharingTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 1})
     void siblingDependenciesAreIndependentOfExpansionOrder(int order) {
-        analyze("Siblings", Map.of(0, order), UNKNOWN);
+        var r = analyze("Siblings", Map.of(0, order), DEADLOCK);
+        assertEquals(2, r.waits().size());
+        var read = r.witness().prefix().stream().filter(s -> s.kind() == READ).findFirst().orElseThrow();
+        assertEquals(7, read.arg());
+        assertEquals(order == 0 ? 1 : 2, read.tid());
     }
 
     @Test
     void aLocalOverwriteAfterJoinKillsTheIncomingDependency() {
-        analyze("AfterJoin", Map.of(0, 0), UNKNOWN);
+        var inherited = analyze("AfterJoin", Map.of(0, 0), DEADLOCK);
+        assertEquals(1, inherited.waits().size());
+        assertEquals(JOIN, inherited.waits().get(0).request().kind());
         analyze("AfterJoin", Map.of(0, 6), NO_DEADLOCK_WITHIN_BOUNDS);
         var result = analyze("AfterJoin", Map.of(0, 5), DEADLOCK);
         assertEquals(1, result.waits().size());
@@ -524,8 +496,34 @@ class LightSharingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"Captured", "InstanceChoice", "ArrayChoice", "LockChoice", "Divisor", "TwoLoads", "Chain"})
-    void crossThreadChoicesAndExceptionChecksRemainUnsupported(String name) {
-        analyze(name, Map.of(), UNKNOWN);
+    @ValueSource(strings = {"Captured", "ArrayChoice"})
+    void aCrossThreadPublicationCanEnableTheWait(String name) {
+        var result = analyze(name, Map.of(), DEADLOCK);
+        assertEquals(2, result.waits().size());
+        assertTrue(result.waits().stream().anyMatch(w -> w.request().kind() == JOIN && w.owner() != 0));
+        assertTrue(result.waits().stream().anyMatch(w -> w.request().kind() == REQUIRE && w.owner() == 0));
+    }
+
+    @Test
+    void twoVolatileLoadsCanStraddleTheWrite() {
+        var result = analyze("TwoLoads", Map.of(), DEADLOCK);
+        assertEquals(List.of(0, 1), result.witness().prefix().stream()
+                .filter(s -> s.kind() == READ).map(s -> s.arg()).toList());
+        assertEquals(1, result.waits().size());
+        assertEquals(JOIN, result.waits().get(0).request().kind());
+    }
+
+    @Test
+    void aPublishedValueCanReachASwitchThroughAnArray() {
+        var result = analyze("Chain", Map.of(), DEADLOCK);
+        assertTrue(result.witness().prefix().stream().anyMatch(s -> s.kind() == READ && s.arg() == 7));
+        assertEquals(1, result.waits().size());
+        assertEquals(JOIN, result.waits().get(0).request().kind());
+    }
+
+    @Test
+    void aReachableZeroDivisorPreventsASafetyConclusion() {
+        var result = analyze("Divisor", Map.of(), UNKNOWN);
+        assertTrue(result.reason().contains("division by zero"), result.reason());
     }
 }

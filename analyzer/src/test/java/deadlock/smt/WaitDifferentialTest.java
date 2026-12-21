@@ -125,9 +125,9 @@ class WaitDifferentialTest {
         }
         var graph = new EventGraph(inputs, events, bodies.size() + 1, List.of(), true);
         var shared = new SharedGraph(graph, 0, Map.of(), Map.of(), 0, 0);
-        var expansion = new Program.JavaExpansion(inputs, Expr.ONE, null, (bounds, fixed, check) -> shared);
+        var expansion = new Program.JavaExpansion(inputs, Expr.ONE, (bounds, fixed, check) -> shared);
         var bounds = new Bounds(0, 0, bodies.size(), bodies.size() + 1);
-        return Analyzer.analyzeShared(new Program("main", Map.of(), expansion), bounds);
+        return Analyzer.analyze(new Program("main", Map.of(), expansion), bounds);
     }
 
     private static void verify(Oracle oracle, boolean guarded) {

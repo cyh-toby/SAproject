@@ -52,7 +52,7 @@ def compare_schedules(out, extra):
             check(key not in queries and row["verified"] == "true" and not row["reason"], key)
             check(row["actual"] == row["expected"] and row["actual"] in (DEAD, CLEAR), key)
             check((row["actual"] == DEAD) == (int(row["cycle"]) > 0), key)
-            check(int(row["paths"]) > 0, key)
+            check(int(row["merges"]) >= 0, key)
             queries[key] = row
             kind = "entry" if key[1] == "entry" else "fixed"
             counts[group, family][kind, row["actual"]] += 1
@@ -90,15 +90,20 @@ def compare_schedules(out, extra):
     print("Java entry and fixed-input queries:", counts["total", "all"])
 
 
-def compare_loops(out, modes):
+def compare_loops(out, modes, all_budgets):
     default_budget = 7
     table = []
+    detail = []
+    reference = {}
+    scope = "all" if all_budgets else "default"
     for mode in modes:
         todo = {(f"p{i}", x, b) for i in range(371) for x in range(-3, 7) for b in range(default_budget + 1)}
         counts = Counter()
-        for row in read(BUILD / f"java-loops-{mode}-default/results.tsv"):
+        per_budget = defaultdict(Counter)
+        for row in read(BUILD / f"java-loops-{mode}-{scope}/results.tsv"):
             key = row["method"], int(row["x"]), int(row["budget"])
             todo.remove(key)
+            check(row["jvm"] == reference.setdefault(key, row["jvm"]), ("JVM trace mismatch", key))
             same = row["comparison"] == "match"
             check(same or (mode == "raw" and row["comparison"] == "unknown"), key)
             check(row["fixed"] == row["symbolic"], key)
@@ -106,13 +111,18 @@ def compare_loops(out, modes):
             counts[row["comparison"]] += 1
             expected = DEAD if "J" in row["jvm"] else CLEAR
             check(row["expected"] == expected, key)
-            if key[2] == default_budget:
+            if all_budgets or key[2] == default_budget:
                 check(row["actual"] == (expected if same else GAP), key)
-                counts[row["actual"]] += 1
+                per_budget[key[2]][row["actual"]] += 1
             else:
                 check(row["actual"] == "-", key)
         check(not todo, f"Missing {len(todo)} {mode} points")
-        table.append([mode, counts["match"], counts["unknown"], counts[DEAD], counts[CLEAR], counts[GAP]])
+        for budget, results in sorted(per_budget.items()):
+            detail.append([mode, budget, results[DEAD], results[CLEAR], results[GAP]])
+        last = per_budget[default_budget]
+        table.append([mode, counts["match"], counts["unknown"], last[DEAD], last[CLEAR], last[GAP]])
+    if all_budgets:
+        write(out / "java-loops-all.tsv", "mode budget smt_deadlock smt_no_cycle smt_unknown", detail)
     write(out / "java-loops.tsv", "mode exact_traces unknown_traces smt_deadlock smt_no_cycle smt_unknown", table)
 
 
@@ -121,9 +131,12 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=BUILD / "java-summary")
     parser.add_argument("--extra", type=int, default=128, help="Random suffix length from -PbenchExtra")
     parser.add_argument("--loops", nargs="+", choices=["raw", "marked"])
+    parser.add_argument("--all-budgets", action="store_true", help="Read -PloopMode=all and export every budget")
     args = parser.parse_args()
+    if args.all_budgets and not args.loops:
+        parser.error("--all-budgets requires --loops")
     args.out.mkdir(parents=True, exist_ok=True)
     compare_schedules(args.out, args.extra)
     if args.loops:
-        compare_loops(args.out, args.loops)
+        compare_loops(args.out, args.loops, args.all_budgets)
     print("Checked tables in", args.out)

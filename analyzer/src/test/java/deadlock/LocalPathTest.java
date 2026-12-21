@@ -2,11 +2,7 @@ package deadlock;
 
 import deadlock.frontend.taie.TaiEFrontend;
 import deadlock.model.Bounds;
-import deadlock.model.Expr;
-import deadlock.model.Program;
-import deadlock.model.ThreadPaths;
-import deadlock.replay.JavaReplay;
-import deadlock.smt.SmtEncoder;
+import deadlock.model.Event;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,7 +13,6 @@ import javax.tools.ToolProvider;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -120,22 +115,19 @@ class LocalPathTest {
     }
 
     @Test
-    void twoSafeSeedsCoverAnUnseenDeadlockingPair() throws Exception {
-        var p = TaiEFrontend.load(classes, "Pair").javaExpansion();
-        var builder = (Program.LocalTraceBuilder) p.builder();
-        var cache = new ThreadPaths();
-        for (int i = 0; i < 2; i++) {
-            var path = builder.build(DEFAULT, Map.of(), List.of(i, i), cache);
-            assertNull(SmtEncoder.solve(path.graph(), DEFAULT, 5000).candidate());
+    void twoIndependentBranchesRequireOppositeInputs() {
+        var p = TaiEFrontend.load(classes, "Pair");
+        for (int x = 0; x <= 1; x++) {
+            for (int y = 0; y <= 1; y++) {
+                var result = Analyzer.analyze(p, DEFAULT, Map.of(0, x, 1, y), 5000);
+                assertEquals(x == 1 && y == 0 ? DEADLOCK : NO_DEADLOCK_WITHIN_BOUNDS,
+                        result.status(), result.reason());
+            }
         }
-        assertEquals(2, cache.samples());
-        var combined = cache.merged();
-        var witness = SmtEncoder.solve(combined.graph(), DEFAULT, 5000).candidate();
-        assertNotNull(witness);
-        assertEquals(List.of(1, 0), witness.inputs());
-        assertEquals(1, combined.guard().evaluate(witness.inputs(), new IdentityHashMap<>()));
-        var replay = builder.build(DEFAULT, Map.of(0, 1, 1, 0), witness.inputs());
-        assertEquals(2, JavaReplay.check(replay.graph(), DEFAULT, witness).size());
+        var result = Analyzer.analyze(p, DEFAULT);
+        assertEquals(DEADLOCK, result.status(), result.reason());
+        assertEquals(List.of(1, 0), result.witness().inputs());
+        assertEquals(2, result.waits().size());
     }
 
     @Test
@@ -146,39 +138,27 @@ class LocalPathTest {
         var result = Analyzer.analyze(p, new Bounds(4, 6, 3, 16));
         assertEquals(DEADLOCK, result.status(), result.reason());
         assertTrue(result.witness().inputs().stream().allMatch(n -> n >= 3));
-        assertTrue(result.graph().events().stream().allMatch(e -> e.guard() == Expr.ONE));
+        assertEquals(6, result.witness().prefix().stream().filter(e -> e.kind() == Event.Kind.ITER).count());
     }
 
     @Test
-    void newWriterGuardsTheEarlierReadersDecision() {
-        var p = TaiEFrontend.load(classes, "Changing").javaExpansion();
-        var builder = (Program.LocalTraceBuilder) p.builder();
-        var paths = new ThreadPaths();
-        builder.build(DEFAULT, Map.of(), List.of(4, 0), paths);
-        assertEquals(1, paths.samples());
-        // Neither seed has interference. The unseen combination (4,6) does.
-        assertNotNull(builder.build(DEFAULT, Map.of(), List.of(0, 6), paths));
-        assertEquals(2, paths.samples());
-        var cut = paths.merged().graph().events().stream().filter(e -> e.unknown()
-                && e.reason().contains("decision depends")).findFirst().orElseThrow();
-        assertEquals(1, cut.guard().evaluate(List.of(4, 6), new IdentityHashMap<>()));
-        assertEquals(0, cut.guard().evaluate(List.of(4, 0), new IdentityHashMap<>()));
-        assertNotNull(builder.build(DEFAULT, Map.of(), List.of(4, 6)).beforeWrites());
+    void aReaderCanObserveASiblingWriteWithoutCreatingACycle() {
+        var p = TaiEFrontend.load(classes, "Changing");
+        for (var fixed : List.of(Map.of(0, 4, 1, 0), Map.of(0, 0, 1, 6), Map.of(0, 4, 1, 6))) {
+            var result = Analyzer.analyze(p, DEFAULT, fixed, 5000);
+            assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, result.status(), result.reason());
+        }
     }
 
     @Test
     void threadLimitCountsSimultaneouslySelectedChildren() {
         var p = TaiEFrontend.load(classes, "OptionalGrandchildren");
-        var builder = (Program.LocalTraceBuilder) p.javaExpansion().builder();
-        var paths = new ThreadPaths();
         var bounds = new Bounds(4, 7, 3, 4);
-        builder.build(bounds, Map.of(), List.of(1, 0), paths);
-        builder.build(bounds, Map.of(), List.of(0, 1), paths);
-        var region = paths.merged().guard();
-        for (var input : List.of(List.of(0, 1), List.of(1, 0), List.of(0, 0))) {
-            assertEquals(1, region.evaluate(input, new IdentityHashMap<>()));
+        for (var fixed : List.of(Map.of(0, 0, 1, 0), Map.of(0, 1, 1, 0), Map.of(0, 0, 1, 1))) {
+            var result = Analyzer.analyze(p, bounds, fixed, 5000);
+            assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, result.status(), result.reason());
         }
-        assertEquals(0, region.evaluate(List.of(1, 1), new IdentityHashMap<>()));
+        assertEquals(UNKNOWN, Analyzer.analyze(p, bounds, Map.of(0, 1, 1, 1), 5000).status());
         var result = Analyzer.analyze(p, bounds);
         assertEquals(UNKNOWN, result.status(), result.reason());
         assertTrue(result.reason().contains("MAX_THREADS"), result.reason());
@@ -186,34 +166,30 @@ class LocalPathTest {
     }
 
     @Test
-    void tenThousandPairsFitInsideTheSeedBudget() {
+    void tenThousandPairsShareOneGraph() {
         var p = TaiEFrontend.load(classes, "IndependentPaths");
         var result = Analyzer.analyze(p, DEFAULT, Map.of(), 30_000);
         assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, result.status(), result.reason());
-        assertTrue(result.javaPaths() >= 100 && result.javaPaths() <= 199, result::toString);
+        assertEquals(3, result.graph().threadCount());
         assertEquals(NO_DEADLOCK_WITHIN_BOUNDS, Analyzer.analyze(p, DEFAULT, Map.of(0, 17), 15_000).status());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"Pair", "Exclusive", "MainTail", "Gap", "Changing", "Extra",
+    @ValueSource(strings = {"Exclusive", "MainTail", "Gap", "Changing", "Extra",
             "DifferentLaunches", "Allocation"})
-    void matchesUncachedJointEnumeration(String name) {
+    void resolvesGuardedStartsAndLockOrders(String name) {
         var program = TaiEFrontend.load(classes, name);
-        var p = program.javaExpansion();
-        // The ordinary three-argument builder forces the previous whole-program algorithm.
-        var reference = new Program(program.entry(), Map.of(),
-                new Program.JavaExpansion(p.inputs(), p.domain(), p.builder()::build));
         var expected = switch (name) {
-            case "Exclusive", "DifferentLaunches" -> NO_DEADLOCK_WITHIN_BOUNDS;
-            case "Gap", "Changing" -> UNKNOWN;
+            case "Exclusive", "DifferentLaunches", "Changing" -> NO_DEADLOCK_WITHIN_BOUNDS;
+            case "Gap" -> UNKNOWN;
             default -> DEADLOCK;
         };
         var result = Analyzer.analyze(program, DEFAULT, Map.of(), 10_000);
         assertEquals(expected, result.status(), result.reason());
-        assertEquals(expected, Analyzer.analyze(reference, DEFAULT, Map.of(), 10_000).status());
         if (result.status() == DEADLOCK) {
             assertEquals(2, result.witness().cycle().size());
             if (name.equals("MainTail")) assertEquals(List.of(19, 27), result.witness().inputs());
+            if (name.equals("Allocation")) assertEquals(List.of(1, 3), result.witness().inputs());
             if (name.equals("Extra")) assertEquals(List.of(1, 8), result.witness().inputs());
         }
     }

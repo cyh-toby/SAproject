@@ -16,7 +16,7 @@ final class ExpansionChecks implements Program.ExpansionCheck {
     private final int arity;
     private final ProverEnvironment prover;
     private final ShutdownNotifier shutdown;
-    private int queries;
+    private final IdentityHashMap<Expr, Boolean> feasible = new IdentityHashMap<>();
     long solverNanos;
     private int waitDepth = 1;
 
@@ -34,20 +34,23 @@ final class ExpansionChecks implements Program.ExpansionCheck {
     }
 
     @Override public void run() {
-        if (shutdown.shouldShutdown()) throw new IllegalStateException("Shared analysis timed out");
+        if (shutdown.shouldShutdown()) throw new IllegalStateException("Analysis timed out");
     }
 
     @Override public boolean possible(Expr guard) {
         if (guard.op() == Expr.Op.CONST) return guard.value() != 0;
         // This is a pruning budget, not an exploration bound. After it is
         // exhausted all remaining paths go into the full formula as usual.
-        if (queries >= 512 || !entryOnly(guard)) return true;
-        queries++;
+        var known = feasible.get(guard);
+        if (known != null) return known;
+        if (feasible.size() >= 512 || !entryOnly(guard)) return true;
         long start = System.nanoTime();
         try {
             prover.push(ints.guard(guard));
             try {
-                return !prover.isUnsat();
+                boolean possible = !prover.isUnsat();
+                feasible.put(guard, possible);
+                return possible;
             } finally {
                 prover.pop();
             }

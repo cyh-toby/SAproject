@@ -34,9 +34,9 @@ public final class Report {
         if (graph == null) return;
         int lengthIndex = graph.inputs().indexOf(EventGraph.Input.ARG_COUNT);
         if (graph.javaThreads()) {
-            if (result.shared() != null) {
-                var stats = result.shared();
-                out.printf("Java shared heap  memory=SC  arrays=smashed  inputs=%d  read slots=%d%n",
+            if (result.memory() != null) {
+                var stats = result.memory();
+                out.printf("Java heap  memory=SC  arrays=smashed  inputs=%d  read slots=%d%n",
                         graph.inputs().size(), stats.readSlots());
                 out.printf("Guarded merges=%d  sliced accesses=%d  candidate writes=%d  refined array reads=%d%n",
                         stats.merges(), stats.removed(), stats.candidates(), stats.refinedReads());
@@ -44,13 +44,11 @@ public final class Report {
                     out.printf("Monitor waits: no interrupts, timeouts or spurious wakeups. Pure wait-loop depth=%d%n",
                             stats.waitDepth());
                 }
-            } else out.printf("Java symbolic seeds checked=%d  inputs=%d%n", result.javaPaths(), graph.inputs().size());
+            }
             if (entry.endsWith(" main(java.lang.String[])>")) {
                 out.println(lengthIndex >= 0 ? "Symbolic args.length and decimal int arguments"
                         : "Decimal int argument count=" + graph.inputs().size());
             }
-            if (result.javaPaths() > 1) out.println(result.witness() == null
-                    ? "Graph below describes one checked input region." : "Graph below uses the witness input.");
         }
         var events = graph.events();
         out.printf(Locale.ROOT, "Potential threads=%d  events=%d  ITE=%d  analysis=%.1fms  SMT=%.1fms%n",
@@ -85,8 +83,8 @@ public final class Report {
                     description += " e" + step.eventId() + (selected == null
                             ? " -> no waiters (lost notification)" : " -> woke " + selected);
                 }
-                if (result.shared() != null && (step.kind() == Event.Kind.READ || step.kind() == Event.Kind.WRITE)) {
-                    var access = result.shared().accesses().get(step.eventId());
+                if (result.memory() != null && (step.kind() == Event.Kind.READ || step.kind() == Event.Kind.WRITE)) {
+                    var access = result.memory().accesses().get(step.eventId());
                     String value = access.reference() ? (step.arg() == 0 ? "null" : "object #" + step.arg())
                             : Integer.toString(step.arg());
                     description += " e" + step.eventId() + " " + access.location() + " = " + value;

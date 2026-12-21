@@ -155,8 +155,8 @@ class WaitSemanticsTest {
     }
 
     private static Analyzer.Result query(String entry, int budget, Integer value, Analyzer.Status expected) {
-        var program = TaiEFrontend.loadShared(classes, "waitcases." + entry, -1);
-        var result = Analyzer.analyzeShared(program, new Bounds(4, budget, 3, 16),
+        var program = TaiEFrontend.load(classes, "waitcases." + entry, -1);
+        var result = Analyzer.analyze(program, new Bounds(4, budget, 3, 16),
                 value == null ? Map.of() : Map.of(0, value), 10_000);
         assertEquals(expected, result.status(), result.reason());
         return result;
@@ -195,7 +195,7 @@ class WaitSemanticsTest {
     @Test
     void completedWaitLoopsMergeAcrossCalls() {
         var r = query("ThreeRounds", 0, null, GLOBAL_BLOCKED);
-        assertEquals(1, r.shared().waitDepth());
+        assertEquals(1, r.memory().waitDepth());
         assertEquals(3, r.witness().wakeups().size());
         assertEquals(4, r.witness().prefix().stream().filter(s -> s.kind() == Event.Kind.WAIT).count());
     }
@@ -203,7 +203,7 @@ class WaitSemanticsTest {
     @Test
     void checkAllReachableRetriesBeforeReturningANegative() {
         var r = query("ThreeSignals", 0, null, NO_DEADLOCK_WITHIN_BOUNDS);
-        assertEquals(4, r.shared().waitDepth());
+        assertEquals(4, r.memory().waitDepth());
     }
 
     @Test
@@ -236,11 +236,5 @@ class WaitSemanticsTest {
         var r = query("Published", 0, null, GLOBAL_BLOCKED);
         assertEquals(17, r.witness().inputs().get(0));
         query("Published", 0, 1, NO_DEADLOCK_WITHIN_BOUNDS);
-    }
-
-    @Test
-    void lightModeStillDoesNotModelMonitorWaits() {
-        var p = TaiEFrontend.load(classes, "waitcases.Timeout");
-        assertEquals(UNKNOWN, Analyzer.analyze(p, Bounds.DEFAULT, Map.of(0, 0), 10_000).status());
     }
 }

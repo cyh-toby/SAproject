@@ -79,12 +79,12 @@ class WaitBenchmarkTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("queries")
     void analyzeWaits(Query query) {
-        var p = TaiEFrontend.loadShared(classes, query.name, -1);
+        var p = TaiEFrontend.load(classes, query.name, -1);
         assertEquals(1, p.javaExpansion().inputs().size());
         Map<Integer, Integer> fixed = query.fixed ? Map.of(0, query.input) : Map.of();
-        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, fixed, 10_000);
+        var r = Analyzer.analyze(p, Bounds.DEFAULT, fixed, 10_000);
         assertEquals(query.expected, r.status(), r.reason());
-        assertNotNull(r.shared());
+        assertNotNull(r.memory());
         assertEquals(query.cycle, r.waits().size());
         var w = r.witness();
         if (r.status() == NO_DEADLOCK_WITHIN_BOUNDS) {

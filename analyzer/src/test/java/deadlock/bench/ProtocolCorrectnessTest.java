@@ -69,9 +69,9 @@ class ProtocolCorrectnessTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("queries")
     void checkProtocol(Query q) {
-        var program = TaiEFrontend.loadShared(classes, q.name, -1);
+        var program = TaiEFrontend.load(classes, q.name, -1);
         assertEquals(1, program.javaExpansion().inputs().size());
-        var result = Analyzer.analyzeShared(program, Bounds.DEFAULT, q.fixed ? Map.of(0, q.input) : Map.of(), 10_000);
+        var result = Analyzer.analyze(program, Bounds.DEFAULT, q.fixed ? Map.of(0, q.input) : Map.of(), 10_000);
         assertEquals(q.expected, result.status(), result.reason());
         assertEquals(q.cycle, result.waits().size());
         var w = result.witness();
@@ -114,7 +114,7 @@ class ProtocolCorrectnessTest {
                 assertEquals(1, returns.size());
                 var read = events(pre, READ).stream().filter(s -> pre.indexOf(s) > pre.indexOf(returns.get(0)))
                         .findFirst().orElseThrow();
-                var access = result.shared().accesses().get(read.eventId());
+                var access = result.memory().accesses().get(read.eventId());
                 var write = events(pre, WRITE).stream().filter(s -> s.eventId() == access.source())
                         .findFirst().orElseThrow();
                 assertNotEquals(write.tid(), read.tid());
@@ -128,7 +128,7 @@ class ProtocolCorrectnessTest {
                     assertFalse(access.reference());
                     assertEquals(0, read.arg());
                     assertTrue(access.location().endsWith("[0]"));
-                    assertTrue(result.shared().waitDepth() >= 2);
+                    assertTrue(result.memory().waitDepth() >= 2);
                 }
             }
             case "ReacquireTrio" -> {

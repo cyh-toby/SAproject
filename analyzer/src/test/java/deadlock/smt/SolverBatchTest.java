@@ -23,21 +23,18 @@ class SolverBatchTest {
             new Event(0, 0, Event.Kind.JOIN, new SourceSite("main", 0, 1, List.of(), 0),
                     Expr.ONE, Expr.ZERO, false, "")), 1, List.of(), true);
     private static final Program.JavaExpansion ENTRY = new Program.JavaExpansion(INPUT, Expr.ONE,
-            (bounds, fixed, seed) -> new Program.JavaPath(GRAPH, Expr.ONE),
             (bounds, fixed, check) -> new SharedGraph(GRAPH, 0, Map.of(), Map.of(), 0, 0));
 
     private static void verify(int value) throws Exception {
         var fixed = Map.of(0, value);
-        var result = value % 2 == 0
-                ? SmtEncoder.solveShared(ENTRY, Bounds.DEFAULT, 5000, fixed).result()
-                : SmtEncoder.solveJava(ENTRY, Bounds.DEFAULT, 0, fixed).result();
+        var result = SmtEncoder.solveJava(ENTRY, Bounds.DEFAULT, 5000, fixed).result();
         assertNotNull(result.candidate(), result.unknownReason());
         assertEquals(List.of(value), result.candidate().inputs());
         assertEquals(1, result.candidate().cycle().size());
     }
 
     @Test
-    void fixedConstraintsAndModelsArePrivateAcrossModesAndThreads() throws Exception {
+    void fixedConstraintsAndModelsArePrivateAcrossQueriesAndThreads() throws Exception {
         try (var batch = SolverBatch.open()) {
             for (int i = 0; i < 20; i++) verify(i);
             try (var nested = SolverBatch.open()) {
@@ -62,7 +59,7 @@ class SolverBatchTest {
 
     @Test
     void timeoutAndFailedQueryCannotPoisonTheNextAnalysis() throws Exception {
-        var slow = new Program.JavaExpansion(INPUT, Expr.ONE, null, (bounds, fixed, check) -> {
+        var slow = new Program.JavaExpansion(INPUT, Expr.ONE, (bounds, fixed, check) -> {
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (System.nanoTime() < end) {
                 java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
@@ -73,7 +70,7 @@ class SolverBatchTest {
         try (var batch = SolverBatch.open()) {
             verify(23);
             assertThrows(InterruptedException.class,
-                    () -> SmtEncoder.solveShared(slow, Bounds.DEFAULT, 10, Map.of()));
+                    () -> SmtEncoder.solveJava(slow, Bounds.DEFAULT, 10, Map.of()));
             verify(42);
             assertThrows(IllegalArgumentException.class,
                     () -> SmtEncoder.solveJava(ENTRY, Bounds.DEFAULT, 1000, Map.of(1, 8)));

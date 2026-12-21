@@ -229,7 +229,7 @@ class JavaProgramTest {
 
     @ParameterizedTest
     @CsvSource({"LambdaRing,2,0", "Anonymous,2,1", "OuterStillHeld,2,1",
-            "Service,2,1", "ClassLock,2,1", "SelfJoin,1,1", "Published,2,1", "Derived,1,1", "Printed,1,1"})
+            "Service,2,1", "ClassLock,2,1", "SelfJoin,1,1", "SharedFlag,2,1", "Published,2,1", "Derived,1,1", "Printed,1,1"})
     void resolvesRealWaits(String name, int length, int joins) {
         var result = analyze(name);
         assertEquals(DEADLOCK, result.status(), result.reason());
@@ -281,8 +281,15 @@ class JavaProgramTest {
         assertTrue(result.graph().events().stream().anyMatch(e -> e.kind() == REQUIRE && e.tid() == 0));
     }
 
+    @Test
+    void soleThreadWithoutANotifierBlocks() {
+        var result = analyze("Waiting");
+        assertEquals(GLOBAL_BLOCKED, result.status(), result.reason());
+        assertEquals(1, result.witness().blocked().size());
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"SharedFlag", "Waiting", "Timed", "BadName", "DirectAfterJoin"})
+    @ValueSource(strings = {"Timed", "BadName", "DirectAfterJoin"})
     void unsupportedCommunicationCannotJustifySafety(String name) {
         var result = analyze(name);
         assertEquals(UNKNOWN, result.status());

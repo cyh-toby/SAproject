@@ -111,7 +111,7 @@ tasks.withType<Test>().configureEach {
             inputs.dir(rootProject.file("benchmarks/$suite"))
         }
     }
-    systemProperty("shared.dir", rootProject.file("benchmarks/shared").absolutePath)
+    systemProperty("memory.dir", rootProject.file("benchmarks/shared").absolutePath)
     if (name != "benchmark") systemProperty("subjects.dir", subjectClasses.get().asFile.absolutePath)
     inputs.dir(file("src/test/pku"))
     systemProperty("pku.dir", file("src/test/pku").absolutePath)
@@ -124,21 +124,18 @@ tasks.test {
     systemProperty("cli.classpath", sourceSets.main.get().runtimeClasspath.asPath)
 }
 
-fun registerBenchmark(name: String, legacy: Boolean, shared: Boolean = false) = tasks.register<Test>(name) {
+fun registerBenchmark(name: String, legacy: Boolean) = tasks.register<Test>(name) {
     group = "verification"
     description = if (legacy) "Run the archived Sync schedule benchmarks." else
         "Analyze ordinary Java programs and compare their schedules with exhaustive search."
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform { includeTags(if (legacy) "legacy-benchmark" else "benchmark") }
-    if (shared) filter { includeTestsMatching("deadlock.bench.JavaBenchmarkTest") }
     maxHeapSize = "1536m"
     val results = layout.buildDirectory.dir(when {
         legacy -> "benchmarks/schedules"
-        shared -> "benchmarks/shared-regression"
         else -> "benchmarks/java"
     })
-    systemProperty("deadlock.bench.shared", shared)
     outputs.dir(results)
     outputs.upToDateWhen { false }
     systemProperty("deadlock.bench.full", "true")
@@ -149,16 +146,15 @@ fun registerBenchmark(name: String, legacy: Boolean, shared: Boolean = false) = 
 }
 
 registerBenchmark("benchmark", false)
-registerBenchmark("sharedRegression", false, shared = true)
 registerBenchmark("legacyBenchmark", true)
 
-tasks.register<Test>("sharedBenchmark") {
+tasks.register<Test>("memoryBenchmark") {
     group = "verification"
-    description = "Compare the full shared-memory SMT pass with exhaustive SC interleavings."
+    description = "Compare shared memory accesses with exhaustive SC interleavings."
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
-    useJUnitPlatform { includeTags("shared-benchmark") }
-    val results = layout.buildDirectory.dir("benchmarks/shared")
+    useJUnitPlatform { includeTags("memory-benchmark") }
+    val results = layout.buildDirectory.dir("benchmarks/memory")
     outputs.dir(results)
     outputs.upToDateWhen { false }
     systemProperty("deadlock.bench.full", "true")

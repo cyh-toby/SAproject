@@ -1,6 +1,6 @@
 # 同一组输入，四组 Java 正反例
 
-8 个独立程序都从标准 `main(String[] args)` 读取两个十进制 `int`。每个正例只有一组输入存在死锁调度。对照程序保留算术条件，只改变线程启动顺序、对象身份、执行线程或最后一条锁边。正例和对照都可以同时用轻量版和共享版分析。
+8 个独立程序都从标准 `main(String[] args)` 读取两个十进制 `int`。每个正例只有一组输入存在死锁调度。对照程序保留算术条件，只改变线程启动顺序、对象身份、执行线程或最后一条锁边。
 
 ## 建议演示
 
@@ -12,8 +12,8 @@
 .\gradlew.bat :analyzer:installDist
 $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
 & $cli analyze benchmarks/paired/RecursiveTriangle.java
-& $cli analyze benchmarks/paired/RecursiveTriangle.java --shared --input 0=23
-& $cli analyze benchmarks/paired/RecursiveFold.java --shared --input '0=23,1=-9'
+& $cli analyze benchmarks/paired/RecursiveTriangle.java --input 0=23
+& $cli analyze benchmarks/paired/RecursiveFold.java --input '0=23,1=-9'
 ```
 
 前两条分析都应给出 `23 -9` 和三线程环，最后一条应报告 `NO_DEADLOCK_WITHIN_BOUNDS`。直接运行正例有可能永久阻塞，演示时只运行分析器。
@@ -34,19 +34,18 @@ $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
 
 ## 检查范围
 
-[测试驱动](../../analyzer/src/test/java/deadlock/PairedCorrectnessTest.java) 用上述唯一解独立导出每个查询的预期值，逐项验证两版的结果、输入、环长、等待边与调用历史。若固定值与唯一解不相容，应当排除整个剩余输入域内的死锁。任何 `UNKNOWN` 都会使测试失败。
+[测试驱动](../../analyzer/src/test/java/deadlock/PairedCorrectnessTest.java) 用上述唯一解独立导出每个查询的预期值，逐项验证分析结果、输入、环长、等待边与调用历史。若固定值与唯一解不相容，应当排除整个剩余输入域内的死锁。任何 `UNKNOWN` 都会使测试失败。
 
-| 每版查询 | 数量 | 预期检出 | 预期界内未发现 |
+| 查询 | 数量 | 预期检出 | 预期界内未发现 |
 |---|---:|---:|---:|
 | [两个参数都未知](cases.tsv) | 8 | 4 | 4 |
 | [两个参数都固定](fixed.tsv) | 26 | 4 | 22 |
 | 只固定一个参数，分别固定正确值或翻转其最低位 | 32 | 8 | 24 |
-| 每版合计 | 66 | 16 | 50 |
+| 合计 | 66 | 16 | 50 |
 
-共 132 次分析。JPF 只对照同一份 [26 个定值查询](fixed.tsv)，两版重复使用该组输入。不能把这些具体输入的对照结果推广到全部符号输入。准备好 [JPF](../jpf/README.md) 和分析器后可执行以下命令。
+JPF 独立检查 [26 个固定输入](fixed.tsv)。准备好 [JPF](../jpf/README.md) 和分析器后可执行以下命令。
 
 ```powershell
 .\gradlew.bat :analyzer:test --tests deadlock.PairedCorrectnessTest
 python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --paired
-python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --paired-shared
 ```

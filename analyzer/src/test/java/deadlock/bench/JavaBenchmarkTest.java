@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Tag("benchmark")
 class JavaBenchmarkTest {
     private static final Path ROOT = Path.of(System.getProperty("benchmarks.dir"));
-    private static final String HEADER = "class\tfamily\tquery\texpected\tactual\tcycle\tinputs\tpaths\tstates"
+    private static final String HEADER = "class\tfamily\tquery\texpected\tactual\tcycle\tinputs\tmerges\tstates"
             + "\tanalysis_us\tsmt_us\tverified\treason\n";
     @TempDir Path temp;
 
@@ -71,9 +71,7 @@ class JavaBenchmarkTest {
     }
 
     private static Analyzer.Result analyze(Program program, Map<Integer, Integer> fixed) {
-        return Boolean.getBoolean("deadlock.bench.shared")
-                ? Analyzer.analyzeShared(program, Bounds.DEFAULT, fixed, 10_000)
-                : Analyzer.analyze(program, Bounds.DEFAULT, fixed, 10_000);
+        return Analyzer.analyze(program, Bounds.DEFAULT, fixed, 10_000);
     }
 
     private static void record(BufferedWriter out, List<String> issues, String name, String family,
@@ -85,6 +83,7 @@ class JavaBenchmarkTest {
             assertEquals(expected, r.status(), r.reason());
             assertEquals(expected == DEADLOCK, w != null);
             assertTrue(r.graph().javaThreads());
+            assertNotNull(r.memory());
             if (w != null) assertEquals(w.cycle().size(), r.waits().size());
             verify.run();
         } catch (AssertionError | RuntimeException ex) {
@@ -93,7 +92,7 @@ class JavaBenchmarkTest {
         }
         out.write(String.join("\t", name, family, query, expected.name(), r.status().name(),
                 w == null ? "0" : "" + w.cycle().size(), w == null ? "" : vector(w.inputs()),
-                "" + r.javaPaths(), "" + states, "" + r.elapsedNanos() / 1000,
+                r.memory() == null ? "" : "" + r.memory().merges(), "" + states, "" + r.elapsedNanos() / 1000,
                 "" + r.solverNanos() / 1000, "" + error.isEmpty(), error) + "\n");
     }
 
@@ -233,7 +232,7 @@ class JavaBenchmarkTest {
         for (int i = 0; i < ids.size(); i++) {
             labels.put(c.explicit().contains(keys.get(i)) ? -ids.get(i) : ids.get(i), keys.get(i));
         }
-        // The shared pass retains both arms. This corpus has no shared memory:
+        // Both arms are present. This corpus has no shared memory:
         // a concrete entry vector determines the full local scripts and the
         // active CREATEs. Number only their descendants in creation order.
         var inputs = List.of(point.x(), point.y());
@@ -243,11 +242,10 @@ class JavaBenchmarkTest {
         var selected = new ArrayList<Event>();
         for (var e : g.events()) {
             if (!threads.containsKey(e.tid())) continue;
-            if (r.shared() != null && e.guard().evaluate(inputs, cache) == 0) continue;
+            if (e.guard().evaluate(inputs, cache) == 0) continue;
             if (e.kind() == Event.Kind.CREATE) assertNull(threads.put(e.arg().value(), threads.size()));
             selected.add(e);
         }
-        if (r.shared() == null) assertEquals(g.threadCount(), threads.size());
         assertEquals(oracle.scripts().size(), threads.size());
         for (int tid : threads.keySet()) {
             var actual = new ArrayList<Action>();

@@ -8,11 +8,9 @@ import deadlock.model.Program;
 import deadlock.model.SharedGraph;
 import deadlock.replay.SharedReplay;
 import deadlock.replay.WitnessChecker;
-import deadlock.replay.JavaReplay;
 import deadlock.smt.SmtEncoder;
 import deadlock.symbolic.EventGraphBuilder;
 
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,16 +51,11 @@ public final class Analyzer {
     public enum Status { DEADLOCK, GLOBAL_BLOCKED, NO_DEADLOCK_WITHIN_BOUNDS, UNKNOWN }
 
     public record Result(Status status, String reason, EventGraph graph, Candidate witness,
-                         List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos, int javaPaths,
-                         SharedGraph.Details shared) {
-        public Result(Status status, String reason, EventGraph graph, Candidate witness,
-                      List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos, int javaPaths) {
-            this(status, reason, graph, witness, waits, elapsedNanos, solverNanos, javaPaths, null);
-        }
-
+                         List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos,
+                         SharedGraph.Details memory) {
         public Result(Status status, String reason, EventGraph graph, Candidate witness,
                       List<WitnessChecker.Wait> waits, long elapsedNanos, long solverNanos) {
-            this(status, reason, graph, witness, waits, elapsedNanos, solverNanos, 0);
+            this(status, reason, graph, witness, waits, elapsedNanos, solverNanos, null);
         }
     }
 
@@ -70,22 +63,20 @@ public final class Analyzer {
         return analyze(program, bounds, Map.of(), DEFAULT_TIMEOUT_MS);
     }
 
-    public static Result analyzeShared(Program program, Bounds bounds) {
-        return analyzeShared(program, bounds, Map.of(), DEFAULT_TIMEOUT_MS);
-    }
-
-    public static Result analyzeShared(Program program, Bounds bounds, Map<Integer, Integer> fixed,
-                                       long timeoutMillis) {
+    public static Result analyze(Program program, Bounds bounds, Map<Integer, Integer> fixed,
+                                 long timeoutMillis) {
         var budget = new Budget(timeoutMillis);
-        return budget.finish(shared(program, bounds, fixed, budget));
+        return budget.finish(program.javaExpansion() != null
+                ? javaProgram(program, bounds, fixed, budget)
+                : syncProgram(program, bounds, fixed, budget));
     }
 
-    private static Result shared(Program program, Bounds bounds, Map<Integer, Integer> fixed, Budget budget) {
+    private static Result javaProgram(Program program, Bounds bounds, Map<Integer, Integer> fixed, Budget budget) {
         long start = budget.start();
         EventGraph graph = null;
-        String stage = "Shared Java expansion and SMT";
+        String stage = "Java expansion and SMT";
         try {
-            var search = SmtEncoder.solveShared(program.javaExpansion(), bounds, budget.remaining(), fixed);
+            var search = SmtEncoder.solveJava(program.javaExpansion(), bounds, budget.remaining(), fixed);
             long solver = System.nanoTime() - start - search.expansionNanos();
             var compiled = search.compiled();
             graph = compiled.graph();
@@ -95,7 +86,7 @@ public final class Analyzer {
             List<WitnessChecker.Wait> waits = List.of();
             Map<Integer, SharedGraph.Access> accesses = Map.of();
             if (candidate != null) {
-                stage = "Shared Java replay";
+                stage = "Java replay";
                 if (fixed.entrySet().stream().anyMatch(e -> !candidate.inputs().get(e.getKey()).equals(e.getValue()))
                         || program.javaExpansion().domainFor(fixed)
                         .evaluate(candidate.inputs(), new IdentityHashMap<>()) == 0) {
@@ -109,61 +100,21 @@ public final class Analyzer {
             var details = new SharedGraph.Details(compiled.readSlots(), compiled.removed(), compiled.merges(),
                     search.candidates(), search.refinedReads(), accesses, search.waitDepth());
             return new Result(status, reason == null ? "" : reason, graph, candidate, waits,
-                    System.nanoTime() - start, solver, 0, details);
+                    System.nanoTime() - start, solver, details);
         } catch (Exception | LinkageError e) {
             return new Result(Status.UNKNOWN, stage + " failed: " + e, graph, null, List.of(),
                     System.nanoTime() - start, 0);
         }
     }
 
-    public static Result analyze(Program program, Bounds bounds, Map<Integer, Integer> fixedInputs,
-                                 long timeoutMillis) {
-        var budget = new Budget(timeoutMillis);
-        return budget.finish(light(program, bounds, fixedInputs, budget));
-    }
-
-    private static Result light(Program program, Bounds bounds, Map<Integer, Integer> fixedInputs, Budget budget) {
+    // The archived Sync fixtures supply normalized instructions directly.
+    private static Result syncProgram(Program program, Bounds bounds, Map<Integer, Integer> fixedInputs, Budget budget) {
         long start = budget.start();
         long solverStart = 0;
         long solverTime = 0;
         EventGraph graph = null;
         String stage = "expansion";
         try {
-            if (program.javaExpansion() != null) {
-                stage = "Java symbolic execution and SMT";
-                solverStart = System.nanoTime();
-                var search = SmtEncoder.solveJava(program.javaExpansion(), bounds, budget.remaining(), fixedInputs);
-                solverTime = System.nanoTime() - solverStart - search.expansionNanos();
-                graph = search.graph();
-                var candidate = search.result().candidate();
-                if (candidate != null) {
-                    stage = "Java input and witness replay";
-                    var concrete = new HashMap<Integer, Integer>();
-                    for (int i = 0; i < candidate.inputs().size(); i++) concrete.put(i, candidate.inputs().get(i));
-                    if (!concrete.entrySet().containsAll(fixedInputs.entrySet())
-                            || program.javaExpansion().domainFor(fixedInputs)
-                                    .evaluate(candidate.inputs(), new IdentityHashMap<>()) == 0) {
-                        throw new IllegalArgumentException("Witness violates the entry constraints");
-                    }
-                    // Re-execute the Java IR with constants, including all captured values,
-                    // then verify the proposed interleaving against those fresh local traces.
-                    var builder = program.javaExpansion().builder();
-                    var replay = search.replay() == null ? builder.build(bounds, concrete, candidate.inputs())
-                            : ((Program.LocalTraceBuilder) builder).build(bounds, concrete, candidate.inputs(),
-                                    search.replay());
-                    if (search.replay() != null) candidate = search.replay().context().project(candidate);
-                    if (replay.guard() != Expr.ONE) throw new IllegalStateException("Incomplete concretization");
-                    graph = search.beforeWrites() ? replay.beforeWrites() : replay.graph();
-                    if (graph == null) throw new IllegalStateException("Missing pre-write trace during replay");
-                    var waits = JavaReplay.check(graph, bounds, candidate);
-                    return new Result(Status.DEADLOCK, "", graph, candidate, waits,
-                            System.nanoTime() - start, solverTime, search.paths());
-                }
-                String reason = search.result().unknownReason();
-                return new Result(reason == null ? Status.NO_DEADLOCK_WITHIN_BOUNDS : Status.UNKNOWN,
-                        reason == null ? "" : reason, graph, null, List.of(),
-                        System.nanoTime() - start, solverTime, search.paths());
-            }
             graph = new EventGraphBuilder(program, bounds).build(fixedInputs);
             // Pay for extra SAT checks only if unreachable creations might exhaust the cap.
             if (graph.events().stream().anyMatch(e -> "MAX_THREADS".equals(e.reason()))) {

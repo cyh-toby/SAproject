@@ -4,11 +4,9 @@ import deadlock.frontend.taie.TaiEFrontend;
 import deadlock.model.Bounds;
 import deadlock.model.Expr;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
-
 import javax.tools.ToolProvider;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -89,14 +87,12 @@ class PrefixOptimizationTest {
                 "-d", classes.toString(), source.toString()));
     }
 
-    private static Analyzer.Result analyze(String name, boolean shared, Analyzer.Status expected) {
+    private static Analyzer.Result analyze(String name, Analyzer.Status expected) {
         var program = TaiEFrontend.load(classes, "prefix." + name);
-        var result = shared
-                ? Analyzer.analyzeShared(program, Bounds.DEFAULT, Map.of(), 10_000)
-                : Analyzer.analyze(program, Bounds.DEFAULT, Map.of(), 10_000);
+        var result = Analyzer.analyze(program, Bounds.DEFAULT, Map.of(), 10_000);
         assertEquals(expected, result.status(), result.reason());
         assertNotNull(result.graph(), result.reason());
-        assertEquals(shared, result.shared() != null, result.reason());
+        assertNotNull(result.memory(), result.reason());
         var events = result.graph().events();
         assertTrue(events.size() >= 64, "The full graph must be retained");
         assertTrue(events.stream().allMatch(e -> e.guard() == Expr.ONE && e.kind() != READ && e.kind() != WRITE));
@@ -107,46 +103,40 @@ class PrefixOptimizationTest {
             assertEquals(2, witness.cycle().stream().map(s -> s.tid()).distinct().count());
             assertTrue(witness.cycle().stream().allMatch(s -> s.kind() == REQUIRE));
             assertEquals(3, events.stream().filter(e -> e.kind() == EXIT).count());
-            if (shared) {
-                Stream.concat(witness.prefix().stream(), witness.cycle().stream()).forEach(s -> {
-                    var event = events.get(s.eventId());
-                    assertEquals(s.tid(), event.tid());
-                    assertEquals(s.kind(), event.kind());
-                    assertEquals(s.site(), event.site());
-                });
-            }
+            Stream.concat(witness.prefix().stream(), witness.cycle().stream()).forEach(s -> {
+                var event = events.get(s.eventId());
+                assertEquals(s.tid(), event.tid());
+                assertEquals(s.kind(), event.kind());
+                assertEquals(s.site(), event.site());
+            });
         } else {
             assertNull(result.witness());
         }
         return result;
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void earlyCycleStillRefersToTheFullGraph(boolean shared) {
-        var r = analyze("Early", shared, DEADLOCK);
+    @Test
+    void earlyCycleStillRefersToTheFullGraph() {
+        var r = analyze("Early", DEADLOCK);
         assertEquals(2, r.witness().prefix().stream().filter(s -> s.kind() == REQUIRE).count());
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void cycleAfterBothLocalPrefixesRequiresTheFullQuery(boolean shared) {
-        var r = analyze("Late", shared, DEADLOCK);
+    @Test
+    void cycleAfterBothLocalPrefixesRequiresTheFullQuery() {
+        var r = analyze("Late", DEADLOCK);
         assertEquals(32, r.witness().prefix().stream().filter(s -> s.kind() == RELEASE).count());
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void reachableLateUnsupportedOperationRemainsUnknown(boolean shared) {
-        var r = analyze("Gap", shared, UNKNOWN);
+    @Test
+    void reachableLateUnsupportedOperationRemainsUnknown() {
+        var r = analyze("Gap", UNKNOWN);
         assertTrue(r.reason().contains("wait"), r.reason());
         assertTrue(r.graph().events().stream().anyMatch(e -> e.kind() == CUT && e.unknown()));
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void reentryAndReacquisitionInTheSameOrderStaySafe(boolean shared) {
-        var r = analyze("Reuse", shared, NO_DEADLOCK_WITHIN_BOUNDS);
+    @Test
+    void reentryAndReacquisitionInTheSameOrderStaySafe() {
+        var r = analyze("Reuse", NO_DEADLOCK_WITHIN_BOUNDS);
         // Four calls take two different monitors each. Reentering the first
         // monitor in each call adds no new requirement or release.
         assertEquals(40, r.graph().events().stream().filter(e -> e.kind() == REQUIRE).count());

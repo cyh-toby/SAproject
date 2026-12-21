@@ -4,6 +4,7 @@ import deadlock.Analyzer;
 import deadlock.frontend.taie.TaiEFrontend;
 import deadlock.model.Bounds;
 import deadlock.model.Event;
+import deadlock.model.Expr;
 import deadlock.model.SourceSite;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -16,6 +17,7 @@ import javax.tools.ToolProvider;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -56,7 +58,11 @@ class JavaContextTest {
     }
 
     private static List<Event.Kind> trace(Analyzer.Result result, int tid) {
-        return result.graph().events().stream().filter(e -> e.tid() == tid).map(Event::kind).toList();
+        // The symbolic graph contains both join sites. Select the trace for the reported input.
+        var values = new IdentityHashMap<Expr, Integer>();
+        return result.graph().events().stream().filter(e -> e.tid() == tid)
+                .filter(e -> result.witness() == null || e.guard().evaluate(result.witness().inputs(), values) != 0)
+                .map(Event::kind).toList();
     }
 
     private static void sameInstruction(SourceSite first, SourceSite next) {

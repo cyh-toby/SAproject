@@ -1,12 +1,12 @@
 # 原生 Java 死锁基准
 
-[新增正确性测试](../docs/talk/experiments.md)涵盖[双参数输入与成对反例](paired/README.md)、[多轮通知协议](protocols/README.md)和[版本号与对象引用的联合取值](routing/README.md)。三组合计 17 个普通 Java 程序、337 次分析。另见 [JPF 复核及保留的分歧](jpf/README.md)、[新版默认预算 7 的复测](results/context-paths/cases.tsv)和[公开基准来源](results/cli-1929f9d/README.md)。
+[公开程序与工具对照](results/public/README.md)覆盖 146 个主入口。[正确性专项](../docs/talk/experiments.md)包括[双参数整数与成对反例](paired/README.md)、[等待通知协议](protocols/README.md)与[按版本选择对象的共享读写](routing/README.md)。这三组合计 17 个普通 Java 程序、271 次分析，另附 JPF 差异复核记录。
 
-[等待与通知专项](wait/README.md)用共享版检查 16 个原生 Java 程序，包括通知丢失、单播选错等待者、广播、醒后复查、重入和重新取锁成环。另有 [JPF 对照](jpf/wait.tsv)与[外部程序实测](wait/EXTERNAL.md)。
+[等待与通知专项](wait/README.md)检查 16 个原生 Java 程序，包括通知丢失、单播选错等待者、广播、醒后复查、重入和重新取锁成环。另有 [JPF 对照](jpf/wait.tsv)与[外部程序实测](wait/EXTERNAL.md)。
 
-[共享堆专项](heap/README.md)覆盖 16 个标准 Java 入口，检查实例字段、非静态数组、引用替换和动态分派。[全局共享变量专项](shared/README.md)包括手写正反例、标量读写的调度穷举、全局数组下标与别名的 JVM 对照，以及对原生 Java 基准的完整回归。两组都使用 `-a deadlock-shared` 或 `analyze --shared`。下文默认运行轻量版。
+[共享堆专项](heap/README.md)覆盖 16 个标准 Java 入口，检查实例字段、非静态数组、引用替换和动态分派。[全局共享变量专项](shared/README.md)包括手写正反例、标量读写的调度穷举、全局数组下标与别名的 JVM 对照，以及对读值来源的逐步重放。
 
-日常基准直接编译普通 JDK 17 程序，使用 `Thread`、`synchronized`、`ReentrantLock` 和 `join`。入口可以是标准 `main(String[] args)`，也可以是课程式标量入口 `main(int x, int y)`。分析器求出一组输入和一段能形成循环等待的调度，然后以具体输入重新解释程序并重放事件。
+日常基准直接编译普通 JDK 17 程序，使用 `Thread`、`synchronized`、`ReentrantLock` 和 `join`。入口可以是标准 `main(String[] args)`，也可以是课程式标量入口 `main(int x, int y)`。分析器求出一组输入和一段能形成循环等待的调度，然后用具体输入重放读写和同步事件。
 
 ## 先看一个递归例子
 
@@ -71,9 +71,9 @@ python -B benchmarks/summarize.py
 - [未经修改的 15 个 Java 入口](JAVA.md)单独使用循环预算 12，11 个有环、4 个界内无环。
 - [JaConTeBe 的 16 个原版资源死锁驱动](jacontebe/upstream.tsv)中，15 个静态入口均返回 `UNKNOWN`，另 1 个只有 JUnit 实例测试。原版驱动仍受库调用、类初始化和入口约定限制。表中的 8 个提取程序只保留相关锁协议。
 
-## 轻量版的线程路径组合
+## 线程路径组合
 
-[专项测试与新旧版本计时](paths/README.md)检查可选启动、创建顺序、嵌套线程、对象身份、带条件的共享读写以及未采样的路径组合。两类压力用例分别覆盖 10,000 种独立路径组合和 1,296 种含分配、堆写入及嵌套启动的组合。另见[默认配置与扩大界限的对比](../docs/talk/experiments.md)。
+[专项测试与计时](paths/README.md)检查可选启动、创建顺序、嵌套线程、对象身份、带条件的共享读写以及跨线程的路径组合。两类压力用例分别覆盖 10,000 种独立路径组合和 1,296 种含分配、堆写入及嵌套启动的组合。另见[默认配置与扩大界限的对比](../docs/talk/experiments.md)。
 
 ## 循环边界实验
 
@@ -93,6 +93,23 @@ python -B benchmarks/summarize.py --loops raw marked
 | 源码循环标记 | 29,680 | 0 | 3,450 | 260 | 0 |
 
 某些短路和嵌套循环会产生相同字节码。可选的 [MarkLoops](loops/MarkLoops.java) 在编译副本中标记入体位置，保留原始 Java 文件和同步操作。默认使用纯字节码。可选 `-PloopMode=none` 只比较轨迹，`-PloopMode=all` 对每个测试点求解。结果存放在 `analyzer/build/benchmarks/java-loops-<方式>-<模式>/`。
+
+### 对每档预算都运行 SMT
+
+[完整结果](results/java-loops-all.tsv)按预算 0 至 7 分组。每种编译方式各有 29,680 项，默认预算 7 的查询已包含在内。在给出明确结论的测试点上，判定与 JVM 参照全部一致。
+
+| 编译方式 | SMT 有环 | SMT 无环 | SMT 未知 |
+|---|---:|---:|---:|
+| 纯字节码 | 17,825 | 8,015 | 3,840 |
+| 标记循环入口 | 19,989 | 9,691 | 0 |
+
+以下命令逐项比对 SMT、固定输入展开、符号展开和 JVM 参照。
+
+```powershell
+.\gradlew.bat :analyzer:loopBenchmark -PloopMode=all
+.\gradlew.bat :analyzer:loopBenchmark -PloopMode=all -PmarkLoops=true
+python -B benchmarks/summarize.py --loops raw marked --all-budgets
+```
 
 ## 备份
 

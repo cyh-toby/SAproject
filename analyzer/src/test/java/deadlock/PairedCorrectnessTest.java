@@ -103,7 +103,7 @@ class PairedCorrectnessTest {
         return cases;
     }
 
-    static Stream<Object[]> queries() throws IOException {
+    static Stream<Query> queries() throws IOException {
         var cases = new ArrayList<>(manifest(false));
         cases.addAll(manifest(true));
         for (var pair : Pair.values()) {
@@ -117,19 +117,17 @@ class PairedCorrectnessTest {
         }
         assertEquals(66, cases.size());
         assertEquals(16, cases.stream().filter(Query::positive).count());
-        return cases.stream().flatMap(q -> Stream.of(new Object[]{q, false}, new Object[]{q, true}));
+        return cases.stream();
     }
 
-    @ParameterizedTest(name = "{0} shared={1}")
+    @ParameterizedTest(name = "{0}")
     @MethodSource("queries")
-    void checkInputAndCycle(Query query, boolean shared) {
-        var program = shared ? TaiEFrontend.loadShared(classes, query.name, -1)
-                : TaiEFrontend.load(classes, query.name);
+    void checkInputAndCycle(Query query) {
+        var program = TaiEFrontend.load(classes, query.name);
         assertEquals(2, program.javaExpansion().inputs().size());
-        var result = shared ? Analyzer.analyzeShared(program, Bounds.DEFAULT, query.fixed, 10_000)
-                : Analyzer.analyze(program, Bounds.DEFAULT, query.fixed, 10_000);
+        var result = Analyzer.analyze(program, Bounds.DEFAULT, query.fixed, 10_000);
         assertEquals(query.positive() ? DEADLOCK : NO_DEADLOCK_WITHIN_BOUNDS, result.status(), result.reason());
-        assertEquals(shared, result.shared() != null);
+        assertNotNull(result.memory());
         if (!query.positive()) {
             assertNull(result.witness());
             assertTrue(result.waits().isEmpty());

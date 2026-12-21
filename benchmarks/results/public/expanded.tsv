@@ -1,0 +1,151 @@
+id	depth	iterations	wall_ms	verdict	ring	blocked	replay	timeout	analysis_ms	smt_ms	reason
+jd-classic	4	12	7336.202	DEADLOCK	2	0	OK	0	1205.4	862.2	-
+jd-chord	4	12	7445.22	DEADLOCK	2	0	OK	0	968.5	644.9	-
+jd-arrayJoin	4	12	7823.503	DEADLOCK	2	0	OK	0	825.3	509.8	-
+jd-arrayLoop	4	12	7958.059	DEADLOCK	2	0	OK	0	983.2	507.5	-
+jd-network	4	12	10215.409	DEADLOCK	2	0	OK	0	1034.0	625.4	-
+jd-lockJoin	4	12	10011.887	DEADLOCK	2	0	OK	0	982.7	576.5	-
+jd-classLock	4	12	7036.501	DEADLOCK	2	0	OK	0	872.9	495.4	-
+jd-guard	4	12	7074.112	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	909.0	528.1	-
+jd-serial	4	12	7104.962	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	1166.8	741.5	-
+jd-phases	4	12	7291.847	DEADLOCK	3	0	OK	0	1313.3	871.2	-
+jd-reentrant	4	12	9308.824	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	968.8	539.7	-
+jd-joinSelf	4	12	8313.352	DEADLOCK	1	0	OK	0	863.9	605.4	-
+jd-arrays	4	12	8956.585	DEADLOCK	2	0	OK	0	1584.0	982.9	-
+jd-locks	4	12	8411.291	DEADLOCK	2	0	OK	0	1762.1	983.1	-
+jd-runnable	4	12	7414.158	DEADLOCK	2	0	OK	0	1030.7	554.8	-
+jd-dangling	4	12	7396.694	DEADLOCK	2	0	OK	0	1113.1	592.5	-
+jd-paper-network	4	12	9659.182	DEADLOCK	2	0	OK	0	1771.5	909.1	-
+jd-network-subclass	4	12	9588.573	DEADLOCK	2	0	OK	0	1561.9	947.0	-
+jd-virtual	4	12	7794.999	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	764.1	516.2	-
+jd-instance-sync	4	12	7740.478	DEADLOCK	2	0	OK	0	872.2	591.0	-
+jd-instance-fields	4	12	6467.137	DEADLOCK	2	0	OK	0	985.1	610.4	-
+jd-static-field	4	12	6707.671	DEADLOCK	2	0	OK	0	1046.4	649.7	-
+jd-zero-loop	4	12	8840.262	DEADLOCK	2	0	OK	0	832.9	495.6	-
+jd-legacy-network	4	12	9004.284	DEADLOCK	2	0	OK	0	933.8	505.9	-
+jd-legacy-classic	4	12	8034.044	DEADLOCK	2	0	OK	0	908.9	544.9	-
+jd-constructor	4	12	7970.5	DEADLOCK	2	0	OK	0	898.8	532.2	-
+cal-TestDeadlock1	4	12	6107.19	DEADLOCK	2	0	OK	0	935.3	503.5	-
+cal-TestDeadlock1a	4	12	6129.932	DEADLOCK	2	0	OK	0	1061.5	609.7	-
+cal-TestDeadlock1b	4	12	12367.684	DEADLOCK	2	0	OK	0	2370.2	1200.2	-
+cal-TestDeadlock2	4	12	9930.883	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	2107.7	900.4	-
+cal-TestDeadlock2a	4	12	12061.943	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	1430.9	874.7	-
+cal-TestDeadlock3	4	12	10488.585	DEADLOCK	2	0	OK	0	1220.4	640.1	-
+cal-TestDeadlock4	4	12	7882.262	DEADLOCK	2	0	OK	0	1235.2	748.8	-
+cal-TestDeadlock4b	4	12	8494.928	DEADLOCK	2	0	OK	0	1727.7	773.5	-
+cal-TestDeadlock5	4	12	9821.16	UNKNOWN	0	0	-	0	1018.7	676.2	allocation of java.io.InputStreamReader at T0 <benchmarks.testcases.TestDeadlock5: void <init>(java.lang.String)>:25 ir=4 calls=[3]
+cal-TestDeadlock6	4	12	9631.073	DEADLOCK	4	0	OK	0	1051.7	532.3	-
+cal-TestDeadlock7	4	12	7094.881	DEADLOCK	2	0	OK	0	858.4	520.7	-
+cal-TestDeadlock8	4	12	7118.206	DEADLOCK	2	0	OK	0	991.6	560.1	-
+ucla-Bensalem	4	12	6265.314	DEADLOCK	2	0	OK	0	946.3	552.6	-
+ucla-PickLock	4	12	6129.404	DEADLOCK	2	0	OK	0	885.5	543.0	-
+ucla-Transfer	4	12	6000.95	DEADLOCK	2	0	OK	0	905.6	515.2	-
+ucla-NotADeadlock	4	12	9196.827	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	4121.0	3771.7	-
+jd-three	4	12	6853.218	DEADLOCK	3	0	OK	0	1418.1	784.7	-
+jd-simple	4	12	7553.209	DEADLOCK	12	0	OK	0	991.8	623.2	-
+jd-standalone	10	12	7236.428	DEADLOCK	10	0	OK	0	1298.2	623.2	-
+jd-dynamic	10	12	6411.667	DEADLOCK	10	0	OK	0	1110.1	530.8	-
+jd-other09	4	12	6113.182	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	886.3	541.7	-
+jd-other10	4	12	5876.714	UNKNOWN	0	0	-	0	766.4	501.9	allocation of java.io.InvalidObjectException at T0 <deadlockExamples.LoopNLocks: int divide(java.lang.String)>:29 ir=0 calls=[1]
+jd-other14	4	12	5695.792	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	659.6	402.5	-
+jd-other15	4	12	6129.68	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	904.9	528.6	-
+jd-other17	4	12	7640.522	UNKNOWN	0	0	-	0	963.0	563.1	start during class initialization at T0 <StaticDeadlockExample: void <clinit>()>:15 ir=6
+jd-other18	4	12	10247.935	UNKNOWN	0	0	-	0	1307.4	783.0	allocation of java.beans.PropertyChangeSupport at T0 <SwingUIDeadlock$BusinessObject: void <init>()>:77 ir=1 calls=[3]
+jd-other19	4	12	9347.124	GLOBAL_BLOCKED	0	1	OK	0	875.9	525.4	-
+jd-other22	4	12	6783.651	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	877.8	471.2	-
+jd-other31	4	12	6730.398	UNKNOWN	0	0	-	0	863.6	591.5	library call <java.nio.charset.Charset: java.util.SortedMap availableCharsets()> at T1 <com.laneve.test.javaLib.BugOBD8012326$1: void run()>:20 ir=0
+jd-other32	4	12	5920.253	UNKNOWN	0	0	-	0	653.0	445.0	allocation of java.util.concurrent.locks.ReentrantReadWriteLock at T0 <com.laneve.test.javaLib.Deadlock1: void <clinit>()>:8 ir=0
+jd-other33	4	12	6267.031	UNKNOWN	0	0	-	0	888.5	574.4	allocation of java.util.concurrent.locks.ReentrantReadWriteLock at T0 <com.laneve.test.javaLib.Deadlock2: void <clinit>()>:11 ir=0
+jd-other37	4	12	6161.112	UNKNOWN	0	0	-	0	702.8	448.8	allocation of java.util.Random at T0 <com.laneve.test.philosophers.DiningPhilosopher: void <clinit>()>:10 ir=0
+jd-other40	4	12	5928.242	UNKNOWN	0	0	-	0	803.1	534.8	allocation of java.io.InputStreamReader at T0 <elevator.Elevator: void <init>(java.lang.String)>:27 ir=4 calls=[3]
+jd-other41	4	12	5677.966	UNKNOWN	0	0	-	0	874.7	541.6	allocation of java.util.Hashtable at T0 <jgfutil.JGFInstrumentor: void <clinit>()>:32 ir=0
+jd-other42	4	12	5575.828	UNKNOWN	0	0	-	0	867.2	496.8	allocation of java.util.Hashtable at T0 <jgfutil.JGFInstrumentor: void <clinit>()>:32 ir=0
+jd-other43	4	12	6192.441	UNKNOWN	0	0	-	0	720.4	404.4	allocation of java.util.Hashtable at T0 <jgfutil.JGFInstrumentor: void <clinit>()>:32 ir=0
+jd-other44	4	12	5873.055	UNKNOWN	0	0	-	0	869.8	475.0	allocation of java.util.Hashtable at T0 <jgfutil.JGFInstrumentor: void <clinit>()>:32 ir=0
+jd-other45	4	12	5783.031	UNKNOWN	0	0	-	0	811.0	492.3	allocation of java.util.Hashtable at T0 <jgfutil.JGFInstrumentor: void <clinit>()>:32 ir=0
+jd-other46	4	12	5379.473	UNKNOWN	0	0	-	0	699.3	414.3	allocation of java.util.Hashtable at T0 <jgfutil.JGFInstrumentor: void <clinit>()>:32 ir=0
+jd-other47	4	12	5742.169	UNKNOWN	0	0	-	0	783.4	513.8	literal 0.0 at T0 <raytracer.Vec: void <init>()>:72 ir=1 calls=[1]
+jd-other48	4	12	6000.599	UNKNOWN	0	0	-	0	767.7	593.5	multidimensional array at T0 <sor.Sor: void <clinit>()>:21 ir=5
+jd-other50	4	12	5964.537	UNKNOWN	0	0	-	0	934.4	594.2	library call <java.nio.charset.Charset: java.util.SortedMap availableCharsets()> at T1 <obd.deadlockExamples.Bug8012326$1: void run()>:35 ir=1
+jd-other51	4	12	5660.728	UNKNOWN	0	0	-	0	852.8	542.5	library call <java.util.Arrays: java.util.List asList(java.lang.Object[])> at T0 <Test: void <clinit>()>:7 ir=5 iter=1
+jd-other56	4	12	5439.591	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	635.5	388.8	-
+cal-CyclicDemo	4	12	5630.72	UNKNOWN	0	0	-	0	931.2	574.4	library call <java.lang.Class: boolean desiredAssertionStatus()> at T0 <benchmarks.testcases.CyclicDemo: void <clinit>()>:58 ir=3
+cal-Test147	4	12	5894.323	UNKNOWN	0	0	-	0	716.3	445.9	repeated or cross-thread start at T1 <benchmarks.testcases.Test147$2: void run()>:90 ir=29
+cal-Test149	4	12	5524.159	UNKNOWN	0	0	-	0	809.1	491.9	repeated or cross-thread start at T1 <benchmarks.testcases.Test149$1: void run()>:16 ir=8
+cal-Test1890	4	12	5787.711	UNKNOWN	0	0	-	0	864.5	542.9	repeated or cross-thread start at T1 <benchmarks.testcases.Test1890$1: void run()>:12 ir=3
+cal-TestAtomicity1	4	12	7084.179	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	1848.4	912.1	-
+cal-TestAtomicity10	4	12	7373.604	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	773.5	481.0	-
+cal-TestAtomicity11	4	12	5820.348	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	685.8	421.5	-
+cal-TestAtomicity12	4	12	7797.795	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	831.2	518.7	-
+cal-TestAtomicity13	4	12	8430.45	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	978.0	643.9	-
+cal-TestAtomicity14	4	12	6056.943	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	692.4	472.1	-
+cal-TestAtomicity15	4	12	5641.13	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	839.9	471.7	-
+cal-TestAtomicity16	4	12	5836.348	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	987.6	647.8	-
+cal-TestAtomicity17	4	12	5844.28	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	913.5	568.9	-
+cal-TestAtomicity18	4	12	5530.445	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	685.3	425.0	-
+cal-TestAtomicity19	4	12	5287.18	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	712.1	419.2	-
+cal-TestAtomicity2	4	12	5019.594	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	680.5	412.2	-
+cal-TestAtomicity20	4	12	4970.074	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	671.1	440.4	-
+cal-TestAtomicity3	4	12	4999.219	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	699.1	417.4	-
+cal-TestAtomicity4	4	12	5238.962	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	854.8	513.1	-
+cal-TestAtomicity5	4	12	5441.686	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	824.6	467.3	-
+cal-TestAtomicity6	4	12	5546.072	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	748.1	450.7	-
+cal-TestAtomicity7	4	12	5455.56	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	728.6	436.0	-
+cal-TestAtomicity8	4	12	5422.172	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	739.6	449.9	-
+cal-TestAtomicity9	4	12	4955.74	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	665.7	395.0	-
+cal-TestLockRace1	4	12	4784.112	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	656.6	375.0	-
+cal-TestLogInfo	4	12	4779.171	UNKNOWN	0	0	-	0	670.3	394.8	repeated or cross-thread start at T1 <benchmarks.testcases.TestLogInfo$1: void run()>:27 ir=27
+cal-TestRace1	4	12	4769.481	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	640.2	418.1	-
+cal-TestRace10	4	12	4584.675	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	647.5	415.6	-
+cal-TestRace11	4	12	4670.069	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	802.1	494.6	-
+cal-TestRace12	4	12	4973.667	UNKNOWN	0	0	-	0	572.2	426.1	literal 0.0F at T0 <benchmarks.testcases.TestRace12: void <clinit>()>:43 ir=0
+cal-TestRace13	4	12	4634.437	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	640.4	416.7	-
+cal-TestRace14	4	12	4572.907	UNKNOWN	0	0	-	0	637.5	454.4	literal 23.45F at T0 <benchmarks.testcases.TestRace15: void <clinit>()>:40 ir=1
+cal-TestRace15	4	12	4451.251	UNKNOWN	0	0	-	0	544.3	395.0	literal 23.45F at T0 <benchmarks.testcases.TestRace15: void <clinit>()>:40 ir=1
+cal-TestRace16	4	12	4445.061	UNKNOWN	0	0	-	0	536.9	351.2	literal 23.45F at T0 <benchmarks.testcases.TestRace15: void <clinit>()>:40 ir=1
+cal-TestRace2	4	12	4511.0	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	578.4	363.5	-
+cal-TestRace3	4	12	4915.076	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	878.3	512.6	-
+cal-TestRace4	4	12	5363.394	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	905.3	524.4	-
+cal-TestRace5	4	12	5893.038	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	636.9	369.9	-
+cal-TestRace6	4	12	5461.536	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	715.5	441.9	-
+cal-TestRace7	4	12	4584.333	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	636.4	369.8	-
+cal-TestRace8	4	12	4677.411	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	729.8	429.5	-
+cal-TestRace9	4	12	4687.164	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	667.6	405.8	-
+ucla-DependentDatarace	4	12	4504.204	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	589.1	374.6	-
+ucla-Infinite	4	12	4692.842	GLOBAL_BLOCKED	0	1	OK	0	728.4	460.7	-
+ucla-ObjectArrays	4	12	5027.762	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	805.8	518.1	-
+ucla-Reflection	4	12	5004.882	UNKNOWN	0	0	-	0	679.3	393.1	library call <java.lang.Class: java.lang.Class forName(java.lang.String)> at T0 <edu.ucla.pls.baseline.Reflection: void main(java.lang.String[])>:18 ir=3
+ucla-ReflectionReachability	4	12	4699.573	UNKNOWN	0	0	-	0	641.7	442.3	library call <java.lang.Class: java.lang.reflect.Method getMethod(java.lang.String,java.lang.Class[])> at T0 <edu.ucla.pls.baseline.ReflectionReachability: void main(java.lang.String[])>:9 ir=4
+ucla-SimpleLambda	4	12	4640.185	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	568.2	351.4	-
+ucla-SubClassMain	4	12	4588.266	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	612.7	441.2	-
+ucla-SubClassMain-Main	4	12	4409.659	UNKNOWN	0	0	-	0	514.5	322.5	library call <java.lang.Enum: void <init>(java.lang.String,int)> at T0 <edu.ucla.pls.baseline.SubClassMain$Main: void <init>(java.lang.String,int)>:7 ir=0 calls=[3]
+ucla-Test	4	12	4585.352	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	730.8	483.1	-
+cal-src-AtomicityAccount	8	12	6602.293	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	970.2	561.9	-
+cal-src-AtomicityTest	8	12	6492.993	UNKNOWN	0	0	-	0	794.7	478.0	library call <java.lang.Integer: java.lang.Integer valueOf(int)> at T0 <benchmarks.AtomicityTest: void <init>()>:25 ir=2 calls=[6]
+cal-src-Bank	8	12	5858.316	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	766.1	411.9	-
+cal-src-ChessTest	8	12	5598.181	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	763.2	427.0	-
+cal-src-SimpleExample	8	12	4898.694	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	611.3	391.5	-
+cal-src-TestMe	8	12	4654.609	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	509.9	312.5	-
+cal-src-BoundedBuffer	8	12	10351.815	GLOBAL_BLOCKED	0	1	OK	0	6091.7	5782.5	-
+cal-src-NestedMonitor	8	12	5125.068	GLOBAL_BLOCKED	0	3	OK	0	918.7	595.9	-
+cal-src-PipeInttest	8	12	4678.764	UNKNOWN	0	0	-	0	532.7	316.4	library call <java.lang.Class: boolean desiredAssertionStatus()> at T0 <benchmarks.jpf_test_cases.pipeline.Stage: void <clinit>()>:62 ir=3 calls=[5] iter=1
+cal-src-START	8	12	5053.235	GLOBAL_BLOCKED	0	2	OK	0	924.7	521.2	-
+cal-src-RWVSNTest	8	12	4800.332	UNKNOWN	0	0	-	0	680.8	488.3	library call <java.lang.Class: boolean desiredAssertionStatus()> at T0 <benchmarks.jpf_test_cases.readerswriters.RWPrinter: void <clinit>()>:42 ir=3
+cal-src-Generic	8	12	4562.607	UNKNOWN	0	0	-	0	510.8	341.5	library call <java.lang.Class: boolean desiredAssertionStatus()> at T0 <benchmarks.jpf_test_cases.replicatedcasestudies.Generic: void <clinit>()>:6 ir=3
+cal-src-Philo	8	12	30410.578	UNKNOWN	0	0	-	1	-	-	analysis timeout after 30000 ms (wall clock)
+cal-src-StartError	8	12	4190.753	UNKNOWN	0	0	-	0	550.3	356.0	repeated or cross-thread start at T0 <benchmarks.philo.StartError: void main(java.lang.String[])>:21 ir=3
+cal-src-StringBufferTest	8	12	4241.913	UNKNOWN	0	0	-	0	509.7	336.9	library call <java.lang.String: int length()> at T0 <benchmarks.stringbuffer.StringBuffer: void <init>(java.lang.String)>:132 ir=0 calls=[2]
+jpf-example-BoundedBuffer	8	12	4106.855	UNKNOWN	0	0	-	0	545.7	326.0	Thread API void setName(java.lang.String) at T0 <BoundedBuffer$Producer: void <init>(BoundedBuffer)>:83 ir=7 calls=[10] iter=1
+jpf-example-DiningPhil	8	12	5961.042	DEADLOCK	6	0	OK	0	789.2	427.9	-
+jpf-example-HelloWorld	8	12	4444.208	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	538.3	339.9	-
+jpf-example-NumericValueCheck	8	12	4455.308	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	524.9	355.6	-
+jpf-example-Racer	8	12	4544.559	UNKNOWN	0	0	-	0	735.8	454.3	primitive conversion to long at T0 <Racer: void doSomething(int)>:41 ir=0 calls=[6]
+jpf-example-Rand	8	12	4443.411	UNKNOWN	0	0	-	0	616.1	400.0	allocation of java.util.Random at T0 <Rand: void main(java.lang.String[])>:24 ir=7
+jpf-example-RobotManager	8	12	4582.619	UNKNOWN	0	0	-	0	557.8	326.8	allocation of java.util.ArrayList at T0 <RobotManager: void <init>()>:76 ir=3 calls=[1]
+jpf-example-StopWatch	8	12	4578.528	UNKNOWN	0	0	-	0	656.8	434.3	library call <java.lang.System: long currentTimeMillis()> at T0 <StopWatch: void main(java.lang.String[])>:25 ir=1
+jpf-example-TestExample	8	12	4720.92	UNKNOWN	0	0	-	0	569.1	397.8	library call <java.lang.Class: boolean desiredAssertionStatus()> at T0 <TestExample: void <clinit>()>:57 ir=3
+jpf-example-oldclassic	8	12	5139.63	GLOBAL_BLOCKED	0	2	OK	0	984.3	561.7	-
+jd-m2	4	12	4681.45	GLOBAL_BLOCKED	0	1	OK	0	664.4	432.0	-
+jd-m3	4	12	4784.725	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	723.6	443.8	-
+jd-m3_1	4	12	4726.311	GLOBAL_BLOCKED	0	2	OK	0	633.0	389.2	-
+jd-m4	4	12	4187.977	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	536.0	330.7	-

@@ -2,6 +2,7 @@ import deadlock.Analyzer;
 import deadlock.frontend.taie.TaiEFrontend;
 import deadlock.model.Bounds;
 import deadlock.model.EventGraph;
+import deadlock.model.Expr;
 import deadlock.model.Program;
 
 import javax.tools.ToolProvider;
@@ -65,9 +66,12 @@ public final class JavaLoopBenchmark {
         return out.append("E").toString();
     }
 
-    private static String trace(EventGraph graph) {
+    private static String trace(EventGraph graph, int x) {
+        var inputs = List.of(x);
+        var values = new IdentityHashMap<Expr, Integer>();
         var out = new StringBuilder();
         for (var e : graph.events()) {
+            if (e.guard().evaluate(inputs, values) == 0) continue;
             out.append(switch (e.kind()) {
                 case ITER -> "I";
                 case REQUIRE -> "R";
@@ -88,10 +92,8 @@ public final class JavaLoopBenchmark {
     }
 
     private static String expand(Program entry, Bounds bounds, int x, boolean fixed) {
-        var seed = List.of(x);
-        var path = entry.javaExpansion().builder().build(bounds, fixed ? Map.of(0, x) : Map.of(), seed);
-        if (path.guard().evaluate(seed, new IdentityHashMap<>()) == 0) throw new AssertionError("Inconsistent path");
-        return trace(path.graph());
+        var graph = entry.javaExpansion().builder().build(bounds, fixed ? Map.of(0, x) : Map.of(), () -> {});
+        return trace(graph.slice().graph(), x);
     }
 
     public static void main(String[] args) throws Exception {

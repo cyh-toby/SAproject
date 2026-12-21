@@ -35,7 +35,7 @@ record CommandDeadline(long millis, String subject, Path report) {
                 if (arg.equals("--")) break;
                 if (arg.equals("--timeout-ms")) limit = parseLimit(next(args, ++i));
                 else if (arg.startsWith("--timeout-ms=")) limit = parseLimit(arg.substring("--timeout-ms=".length()));
-                else if (arg.startsWith("--") && !arg.equals("--shared") && !arg.contains("=")) i++;
+                else if (arg.startsWith("--") && !arg.contains("=")) i++;
                 else if (!arg.startsWith("-")) subject = arg;
                 continue;
             }
@@ -54,7 +54,7 @@ record CommandDeadline(long millis, String subject, Path report) {
                 else if (arg.startsWith("-adeadlock")) pass = arg.substring(2);
                 else continue;
                 var parts = pass.split("=", 2);
-                if (!parts[0].equals("deadlock") && !parts[0].equals("deadlock-shared")) continue;
+                if (!parts[0].equals("deadlock")) continue;
                 long budget = Analyzer.DEFAULT_TIMEOUT_MS;
                 if (parts.length == 2) {
                     for (var option : parts[1].split(";")) {

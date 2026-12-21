@@ -9,34 +9,30 @@ ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "analyzer/build"
 OUT = ROOT / "build/talk/demos"
 CLEAR = "NO_DEADLOCK_WITHIN_BOUNDS"
-# Source, shared, fixed input, expected status, witness arguments, cycle length.
+# Source, fixed inputs, expected status, witness arguments, cycle length.
 MAIN = [
-    ("analyzer/src/test/pku/NumericArgs.java", False, "", "DEADLOCK", "17 18", 2),
-    ("benchmarks/shared/ReadyJoin.java", False, "", "UNKNOWN", "", 0),
-    ("benchmarks/shared/ReadyJoin.java", True, "", "DEADLOCK", "17 18", 2),
-    ("benchmarks/shared/ReadyAfterJoin.java", True, "", CLEAR, "", 0),
-    ("benchmarks/wait/MesaRetry.java", True, "", "GLOBAL_BLOCKED", "73", 0),
+    ("analyzer/src/test/pku/NumericArgs.java", "", "DEADLOCK", "17 18", 2),
+    ("benchmarks/shared/ReadyJoin.java", "", "DEADLOCK", "17 18", 2),
+    ("benchmarks/shared/ReadyAfterJoin.java", "", CLEAR, "", 0),
+    ("benchmarks/wait/MesaRetry.java", "", "GLOBAL_BLOCKED", "73", 0),
 ]
 EXTRA = [
-    ("benchmarks/paired/RecursiveTriangle.java", False, "0=23", "DEADLOCK", "23 -9", 3),
-    ("benchmarks/paired/RecursiveFold.java", False, "0=23,1=-9", CLEAR, "", 0),
-    ("benchmarks/protocols/ReacquireTrio.java", True, "", "DEADLOCK", "56", 3),
-    ("benchmarks/routing/VersionedRoute.java", True, "0=0,1=6,2=1", CLEAR, "", 0),
-    ("benchmarks/routing/VersionedRoute.java", True, "0=0,1=6,2=2", "DEADLOCK", "0 6 2", 2),
+    ("benchmarks/paired/RecursiveTriangle.java", "0=23", "DEADLOCK", "23 -9", 3),
+    ("benchmarks/paired/RecursiveFold.java", "0=23,1=-9", CLEAR, "", 0),
+    ("benchmarks/protocols/ReacquireTrio.java", "", "DEADLOCK", "56", 3),
+    ("benchmarks/routing/VersionedRoute.java", "0=0,1=6,2=1", CLEAR, "", 0),
+    ("benchmarks/routing/VersionedRoute.java", "0=0,1=6,2=2", "DEADLOCK", "0 6 2", 2),
 ]
 
 
 def run(index, example):
-    source, shared, fixed, want, inputs, cycle = example
+    source, fixed, want, inputs, cycle = example
     name = Path(source).stem
-    mode = "shared" if shared else "light"
-    report = OUT / f"{index:02}-{name}-{mode}.txt"
+    report = OUT / f"{index:02}-{name}.txt"
     cli = ["analyze", source]
-    if shared:
-        cli.append("--shared")
     if fixed:
         cli.extend(["--input", fixed])
-    print(f"\n{index:02}   {name}   {mode}   {fixed or 'symbolic'}", flush=True)
+    print(f"\n{index:02}   {name}   {fixed or 'symbolic'}", flush=True)
     cmd = ["java", "-Dfile.encoding=UTF-8", "-XX:TieredStopAtLevel=1",
            "-Djava.library.path=analyzer/build/smt-native", "-jar", "analyzer/build/tai-e-deadlock.jar", *cli]
     proc = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -51,16 +47,18 @@ def run(index, example):
         ok = ok and text.count("--> T") == cycle and "Cycle: " in text
     if want == "GLOBAL_BLOCKED":
         ok = ok and "still awaiting notification" in text and "REACQUIRE(" in text and " -> woke " in text
-    if want == "UNKNOWN":
-        ok = ok and "decision depends on shared" in text
+    if name == "ReadyJoin":
+        write = re.search(r"T0  WRITE.*? (e\d+) .*ready.* = 1 ", text)
+        read = re.search(r"T1  READ.*ready.* = 1 from (e\d+) ", text)
+        ok = ok and write and read and write[1] == read[1] and "--join-->" in text
     if not ok:
         raise SystemExit(f"Unexpected report for {name}. Inspect {report}\n{text[-800:]}")
     print("     " + match[1])
     for line in text.splitlines():
         if line.startswith(("Input values:", "Cycle:", "Global blockage:")):
             print("     " + line)
-        if line.startswith("Reason:"):
-            print("     " + line.split(" at T")[0])
+        if name == "ReadyJoin" and "ready" in line and re.search(r"\b(READ|WRITE)\b", line):
+            print("     " + line.split("  <")[0].strip())
         if name == "MesaRetry" and re.search(r"\b(WAIT|NOTIFY|REACQUIRE)\(", line):
             print("     " + line.split("  <")[0].strip())
 

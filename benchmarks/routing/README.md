@@ -43,8 +43,8 @@
 .\gradlew.bat :analyzer:test --tests deadlock.bench.VersionedRouteTest
 .\gradlew.bat :analyzer:installDist
 $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
-& $cli analyze benchmarks/routing/VersionedRoute.java --shared --input '0=0,1=6,2=1'
-& $cli analyze benchmarks/routing/VersionedRoute.java --shared --input '0=0,1=6,2=2'
+& $cli analyze benchmarks/routing/VersionedRoute.java --input '0=0,1=6,2=1'
+& $cli analyze benchmarks/routing/VersionedRoute.java --input '0=0,1=6,2=2'
 python -B benchmarks/jpf/compare.py --jpf build/jpf-java17 --routing --timeout 650
 ```
 

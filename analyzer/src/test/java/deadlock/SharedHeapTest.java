@@ -213,7 +213,7 @@ class SharedHeapTest {
     }
 
     private static Analyzer.Result check(Program p, Map<Integer, Integer> fixed, Analyzer.Status expected) {
-        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, fixed, 10_000);
+        var r = Analyzer.analyze(p, Bounds.DEFAULT, fixed, 10_000);
         assertEquals(expected, r.status(), r.reason());
         if (expected == DEADLOCK) {
             assertNotNull(r.witness());
@@ -225,12 +225,12 @@ class SharedHeapTest {
     }
 
     private static Candidate.Step source(Analyzer.Result r, Candidate.Step read) {
-        var access = r.shared().accesses().get(read.eventId());
+        var access = r.memory().accesses().get(read.eventId());
         var prefix = r.witness().prefix();
         var write = prefix.stream().filter(s -> s.eventId() == access.source()).findFirst().orElseThrow();
         assertEquals(WRITE, write.kind());
         assertEquals(read.arg(), write.arg());
-        assertEquals(access.location(), r.shared().accesses().get(write.eventId()).location());
+        assertEquals(access.location(), r.memory().accesses().get(write.eventId()).location());
         assertTrue(prefix.indexOf(write) < prefix.indexOf(read));
         return write;
     }
@@ -261,7 +261,7 @@ class SharedHeapTest {
         var read = w.prefix().stream().filter(s -> s.kind() == READ && s.tid() == 1)
                 .findFirst().orElseThrow();
         assertEquals(0, source(r, read).tid());
-        var graph = p.javaExpansion().sharedBuilder().build(Bounds.DEFAULT, Map.of(), () -> {}).slice();
+        var graph = p.javaExpansion().builder().build(Bounds.DEFAULT, Map.of(), () -> {}).slice();
         assertEquals(2, SharedReplay.check(graph, Bounds.DEFAULT, w).waits().size());
         // Moving the identical store to the other element must invalidate
         // the certificate, even though the smashed array name is unchanged.
@@ -295,7 +295,7 @@ class SharedHeapTest {
     @Test
     void aChildCanReadTheArrayInitializedByItsParentsSibling() {
         var p = entry("ForwardArray");
-        var r = Analyzer.analyzeShared(p, Bounds.DEFAULT, Map.of(), 10_000);
+        var r = Analyzer.analyze(p, Bounds.DEFAULT, Map.of(), 10_000);
         assertEquals(DEADLOCK, r.status(), r.reason());
         assertEquals(List.of(9), r.witness().inputs());
         assertEquals(3, r.waits().size());
@@ -328,7 +328,7 @@ class SharedHeapTest {
 
     @Test
     void replacementOfArgumentArrayElementUsesTheNewStringIdentity() {
-        var p = TaiEFrontend.loadShared(classes, "heapcases.Command", 2);
+        var p = TaiEFrontend.load(classes, "heapcases.Command", 2);
         assertEquals(List.of(23, 42), check(p, Map.of(0, 23), DEADLOCK).witness().inputs());
         check(p, Map.of(0, 42, 1, 1), NO_DEADLOCK_WITHIN_BOUNDS);
     }

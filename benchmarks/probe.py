@@ -1,6 +1,6 @@
 """Compile original, pinned Java samples without running their code or build scripts.
 
-Uses local Git object stores (no checkout needed), JDK 17, and the installDist CLI.
+Uses local Git object stores (no checkout needed), JDK 17, and the Tai-e launcher.
 Each class directory is isolated: two cases have the same fully qualified name.
 """
 
@@ -35,28 +35,14 @@ SAMPLES = [
 ]
 
 
-def analyze(lib, work, classes, signature, shared):
-    run = subprocess.run(["java", "-Djava.library.path=" + str(lib), "-cp", str(lib / "*"),
-                          "deadlock.Main", "analyze", str(classes), signature] + (["--shared"] if shared else []),
-                         cwd=work, text=True, capture_output=True, timeout=90)
-    if run.returncode:
-        raise RuntimeError(run.stdout + run.stderr)
-    status = re.search(r"^(DEADLOCK|NO_DEADLOCK_WITHIN_BOUNDS|UNKNOWN)  ", run.stdout, re.M)
-    if status is None:
-        raise RuntimeError("No analyzer verdict:\n" + run.stdout)
-    reason = re.search(r"^Reason: (.*)", run.stdout, re.M)
-    return status[1], reason[1] if reason else ""
-
-
-def analyze_lab(jar, work, source, owner, method, budget, shared):
+def analyze_lab(jar, work, source, owner, method, budget):
     """Run the course launcher on the untouched source under its package name."""
     root = work / "src"
     file = root.joinpath(*owner.split(".")).with_suffix(".java")
     file.parent.mkdir(parents=True)
     file.write_bytes(source)
     report = work / "report.txt"
-    analysis = "deadlock-shared" if shared else "deadlock"
-    options = f"{analysis}=max-iterations:{budget}"
+    options = f"deadlock=max-iterations:{budget}"
     if method.startswith("main("):
         # Preserve the published empty-command-line scenario, including JPF's default fork count.
         options += ";arg-count:0"
@@ -80,7 +66,6 @@ def analyze_lab(jar, work, source, owner, method, budget, shared):
 
 
 def probe(args, work, out):
-    lib = args.dist.resolve() / "lib"
     for key, path in SAMPLES:
         repo, sha = (args.jpf, JPF) if key == "sixForks" else (args.jd, JD)
         raw = subprocess.check_output(["git", "-C", str(repo), "show", sha + ":" + path])
@@ -90,59 +75,25 @@ def probe(args, work, out):
         if package:
             owner = package[1] + "." + owner
         method = "m4()" if key == "startInside" else "main(java.lang.String[])"
-        if args.lab_jar:
-            status, size, reason = analyze_lab(args.lab_jar.resolve(), work / key, raw,
-                                               owner, method, args.max_iterations, args.shared)
-            print(key, status, size, reason, flush=True)
-            out.writerow([key, sha, path, hashlib.sha256(raw).hexdigest(), f"<{owner}: void {method}>",
-                          args.max_iterations, status, size, reason])
-            continue
-        versions = [("original", source, method)]
-        # A diagnostic control: change only the unused main parameter. Do not
-        # apply it where args is used or when probing an actual no-arg helper.
-        if method.startswith("main") and key != "sixForks":
-            control, count = re.subn(
-                r"^(\s*public\s+static\s+void\s+main\s*\()\s*String\s*\[\s*\]\s*args\b",
-                r"\1", source, flags=re.M)
-            if count != 1:
-                raise ValueError("Unexpected entry shape: " + path)
-            versions.append(("no-args", control, "main()"))
-        for mode, code, target in versions:
-            folder = work / key / mode
-            classes = folder / "classes"
-            classes.mkdir(parents=True)
-            java = folder / Path(path).name
-            java.write_bytes(code.encode("utf-8"))
-            subprocess.run(["javac", "-proc:none", "-encoding", "UTF-8", "-g", "--release", "17",
-                            "-cp", str(classes), "-d", str(classes), str(java)], check=True, cwd=folder)
-            signature = f"<{owner}: void {target}>"
-            status, reason = analyze(lib, folder, classes, signature, args.shared)
-            print(key, mode, status, reason, flush=True)
-            out.writerow([key, mode, sha, path, hashlib.sha256(raw).hexdigest(), signature, status, reason])
+        status, size, reason = analyze_lab(args.lab_jar.resolve(), work / key, raw,
+                                           owner, method, args.max_iterations)
+        print(key, status, size, reason, flush=True)
+        out.writerow([key, sha, path, hashlib.sha256(raw).hexdigest(), f"<{owner}: void {method}>",
+                      args.max_iterations, status, size, reason])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jd", required=True, type=Path, help="Local abelunibo/Java-Deadlocks repo")
     parser.add_argument("--jpf", required=True, type=Path, help="Local javapathfinder/jpf-core repo")
-    parser.add_argument("--dist", type=Path, default=ROOT / "analyzer/build/install/analyzer")
-    parser.add_argument("--lab-jar", type=Path, help="Use the Tai-e -a deadlock pass on original sources only")
-    parser.add_argument("--max-iterations", type=int, default=4, help="Loop bound for --lab-jar")
-    parser.add_argument("--shared", action="store_true", help="Use the full shared Java SMT analysis")
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--lab-jar", type=Path, default=ROOT / "analyzer/build/tai-e-deadlock.jar")
+    parser.add_argument("--max-iterations", type=int, default=12, help="Loop bound for DiningPhil with six forks")
+    parser.add_argument("--out", type=Path, default=ROOT / "analyzer/build/benchmarks/java-upstream.tsv")
     options = parser.parse_args()
-    if options.out is None:
-        name = "java-upstream.tsv" if options.lab_jar else "upstream.tsv"
-        if options.shared:
-            name = "shared-" + name
-        options.out = ROOT / "analyzer/build/benchmarks" / name
     options.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=options.out.parent.resolve()) as tmp, \
             options.out.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-        if options.lab_jar:
-            writer.writerow(["id", "revision", "path", "original_sha256", "entry",
-                             "max_iterations", "status", "cycle_size", "reason"])
-        else:
-            writer.writerow(["id", "mode", "revision", "path", "original_sha256", "entry", "status", "reason"])
+        writer.writerow(["id", "revision", "path", "original_sha256", "entry",
+                         "max_iterations", "status", "cycle_size", "reason"])
         probe(options, Path(tmp), writer)

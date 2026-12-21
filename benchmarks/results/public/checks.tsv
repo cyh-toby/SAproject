@@ -1,0 +1,14 @@
+id	depth	iterations	wall_ms	verdict	ring	blocked	replay	timeout	analysis_ms	smt_ms	reason
+cal-src-BoundedBuffer	4	4	30514.006	UNKNOWN	0	0	-	1	-	-	analysis timeout after 30000 ms (wall clock)
+cal-src-BoundedBuffer	4	7	7915.228	GLOBAL_BLOCKED	0	1	OK	0	4561.8	4326.0	-
+cal-src-Philo	4	7	28547.661	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	25220.9	24910.3	-
+cal-TestDeadlock6	4	6	2924.234	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	385.8	232.3	-
+cal-TestDeadlock6	4	7	3125.301	DEADLOCK	4	0	OK	0	503.0	288.8	-
+jd-dynamic	10	12	3352.612	DEADLOCK	10	0	OK	0	555.7	275.3	-
+jd-dynamic	4	12	3124.327	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	513.0	305.9	-
+jd-dynamic	10	7	3075.372	DEADLOCK	10	0	OK	0	552.5	274.3	-
+jd-simple	4	12	3151.529	DEADLOCK	12	0	OK	0	481.0	297.4	-
+jd-standalone	10	12	3378.384	DEADLOCK	10	0	OK	0	675.1	364.7	-
+jd-standalone	4	12	3805.677	NO_DEADLOCK_WITHIN_BOUNDS	0	0	-	0	584.5	345.8	-
+jd-standalone	10	7	3260.157	DEADLOCK	10	0	OK	0	562.5	291.3	-
+jpf-example-DiningPhil	4	12	3190.876	DEADLOCK	6	0	OK	0	492.4	298.6	-

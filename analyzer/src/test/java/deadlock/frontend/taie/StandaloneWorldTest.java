@@ -54,13 +54,10 @@ class StandaloneWorldTest {
     }
 
     private static void check(Program program, int value) {
-        var light = Analyzer.analyze(program, Bounds.DEFAULT);
-        var shared = Analyzer.analyzeShared(program, Bounds.DEFAULT);
-        for (var result : List.of(light, shared)) {
-            assertEquals(DEADLOCK, result.status(), result.reason());
-            assertEquals(List.of(value), result.witness().inputs());
-            assertEquals(2, result.waits().size());
-        }
+        var result = Analyzer.analyze(program, Bounds.DEFAULT);
+        assertEquals(DEADLOCK, result.status(), result.reason());
+        assertEquals(List.of(value), result.witness().inputs());
+        assertEquals(2, result.waits().size());
         assertEquals(NO_DEADLOCK_WITHIN_BOUNDS,
                 Analyzer.analyze(program, Bounds.DEFAULT, Map.of(0, value + 1), 10000).status());
     }
@@ -92,7 +89,6 @@ class StandaloneWorldTest {
         Files.delete(partial.resolve("io/example/Worker.class"));
         var unresolved = TaiEFrontend.load(partial, "io.example.Sample");
         assertEquals(UNKNOWN, Analyzer.analyze(unresolved, Bounds.DEFAULT).status());
-        assertEquals(UNKNOWN, Analyzer.analyzeShared(unresolved, Bounds.DEFAULT).status());
     }
 
     @Test

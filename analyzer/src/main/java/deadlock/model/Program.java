@@ -9,12 +9,8 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
         this(entry, methods, null);
     }
 
-    /** The seed selects one feasible path. Its guard covers all inputs with the same decisions. */
-    public record JavaExpansion(List<EventGraph.Input> inputs, Expr domain, TraceBuilder builder,
-                                SharedBuilder sharedBuilder) {
-        public JavaExpansion(List<EventGraph.Input> inputs, Expr domain, TraceBuilder builder) {
-            this(inputs, domain, builder, null);
-        }
+    /** Build all thread traces with symbolic branch guards and read slots. */
+    public record JavaExpansion(List<EventGraph.Input> inputs, Expr domain, GraphBuilder builder) {
         public JavaExpansion {
             inputs = List.copyOf(inputs);
         }
@@ -32,16 +28,9 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
         }
     }
 
-    /** The optional prefix before conflicting stores is for finding witnesses only. */
-    public record JavaPath(EventGraph graph, Expr guard, EventGraph beforeWrites) {
-        public JavaPath(EventGraph graph, Expr guard) {
-            this(graph, guard, null);
-        }
-    }
-
     @FunctionalInterface
     public interface ExpansionCheck extends Runnable {
-        /** Internal depth per dynamic pure wait loop, grown by the shared solver. */
+        /** Internal depth per dynamic pure wait loop, grown by the solver. */
         default int waitDepth() { return 1; }
 
         /** False only when the entry restrictions rule out this branch. */
@@ -49,25 +38,8 @@ public record Program(String entry, Map<String, Method> methods, JavaExpansion j
     }
 
     @FunctionalInterface
-    public interface SharedBuilder {
+    public interface GraphBuilder {
         SharedGraph build(Bounds bounds, Map<Integer, Integer> fixed, ExpansionCheck check);
-    }
-
-    @FunctionalInterface
-    public interface TraceBuilder {
-        JavaPath build(Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed);
-    }
-
-    /** Optional, query-local thread path collection. Replay always uses the uncached entry. */
-    @FunctionalInterface
-    public interface LocalTraceBuilder extends TraceBuilder {
-        // A speculative extension may return null if the new seed cannot be composed safely.
-        JavaPath build(Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed, ThreadPaths paths);
-
-        @Override
-        default JavaPath build(Bounds bounds, Map<Integer, Integer> fixed, List<Integer> seed) {
-            return build(bounds, fixed, seed, null);
-        }
     }
 
     public Program {

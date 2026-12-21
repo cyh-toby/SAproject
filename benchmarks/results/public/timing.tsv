@@ -1,0 +1,7 @@
+group	metric	entries	measured	conclusive	median_ms	sum_ms
+core	wall_ms	40	40	40	1249.132	51177.926
+core	analysis_ms	40	40	40	184.05	7616.7
+core	smt_ms	40	40	40	111.85	4601.0
+wait	wall_ms	8	8	8	1236.697	19644.873
+wait	analysis_ms	8	8	8	189.25	11060.8
+wait	smt_ms	8	8	8	118.4	10421.6

@@ -72,12 +72,12 @@ class SharedHeapBenchmarkTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("queries")
     void checkSharedHeap(Query query) {
-        var program = TaiEFrontend.loadShared(classes, query.name, -1);
+        var program = TaiEFrontend.load(classes, query.name, -1);
         assertEquals(1, program.javaExpansion().inputs().size());
         Map<Integer, Integer> fixed = query.fixed ? Map.of(0, query.input) : Map.of();
-        var result = Analyzer.analyzeShared(program, Bounds.DEFAULT, fixed, 10_000);
+        var result = Analyzer.analyze(program, Bounds.DEFAULT, fixed, 10_000);
         assertEquals(query.expected, result.status(), result.reason());
-        assertNotNull(result.shared());
+        assertNotNull(result.memory());
         assertEquals(query.cycle, result.waits().size());
         var witness = result.witness();
         if (query.expected != DEADLOCK) {
@@ -91,7 +91,7 @@ class SharedHeapBenchmarkTest {
                 witness.cycle().stream().filter(step -> step.kind() == JOIN).count());
         var events = result.graph().events();
         assertTrue(witness.prefix().stream().filter(step -> step.kind() == READ).anyMatch(step -> {
-            var source = result.shared().accesses().get(step.eventId()).source();
+            var source = result.memory().accesses().get(step.eventId()).source();
             return source >= 0 && events.get(source).tid() != step.tid();
         }), "The cycle needs a value supplied by another thread");
     }

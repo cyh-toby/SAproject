@@ -57,21 +57,21 @@ class CommandTimeoutTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void singleSourceIncludesCompilationInDeadline(boolean shared) throws Exception {
-        String stdout = shared
-                ? run(15, "analyze", SOURCE, "--shared", "--timeout-ms=1")
+    void singleSourceIncludesCompilationInDeadline(boolean inline) throws Exception {
+        String stdout = inline
+                ? run(15, "analyze", SOURCE, "--timeout-ms=1")
                 : run(15, "analyze", SOURCE, "--timeout-ms", "1");
         timeout(stdout, SOURCE);
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void courseLauncherPublishesOnlyTimeout(boolean shared) throws Exception {
+    void courseLauncherPublishesOnlyTimeout(boolean inline) throws Exception {
         Path result = work.resolve("analysis result.txt");
-        if (shared) Files.writeString(result, "DEADLOCK  stale\nInput values: 73\nCycle: T0\n");
-        String stdout = shared
+        if (inline) Files.writeString(result, "DEADLOCK  stale\nInput values: 73\nCycle: T0\n");
+        String stdout = inline
                 ? run(15, "-cp", SOURCES.toString(), "-m", "AccountSignal", "-a",
-                        "deadlock-shared=arg-count:1;timeout-ms:1", "--output", result.toString())
+                        "deadlock=arg-count:1;timeout-ms:1", "--output", result.toString())
                 : run(15, "-cp", SOURCES.toString(), "-m", "AccountSignal",
                         "--analysis=deadlock=timeout-ms:1", "--output=" + result);
         timeout(stdout, "AccountSignal");
@@ -79,11 +79,11 @@ class CommandTimeoutTest {
     }
 
     @Test
-    void bothModesHaveFiniteDefaults() {
+    void bothLaunchersHaveFiniteDefaults() {
         assertEquals(30_000, Analyzer.DEFAULT_TIMEOUT_MS);
         for (var args : List.of(new String[]{"analyze", SOURCE},
-                new String[]{"analyze", SOURCE, "--shared", "--timeout-ms=0"},
-                new String[]{"-a", "deadlock"}, new String[]{"-a", "deadlock-shared=timeout-ms:0"})) {
+                new String[]{"analyze", SOURCE, "--timeout-ms=0"},
+                new String[]{"-a", "deadlock"}, new String[]{"-a", "deadlock=timeout-ms:0"})) {
             assertEquals(Analyzer.DEFAULT_TIMEOUT_MS, CommandDeadline.parse(args).millis());
         }
         assertThrows(IllegalArgumentException.class,
@@ -126,7 +126,7 @@ class CommandTimeoutTest {
 
     @Test
     void completedWorkerPublishesOneReplayedWitness() throws Exception {
-        String report = run(45, "analyze", SOURCE, "--shared", "--timeout-ms", "30000");
+        String report = run(45, "analyze", SOURCE, "--timeout-ms", "30000");
         assertTrue(report.contains("MAX_TOTAL_LOOP_ITERATIONS=7 "), report);
         assertEquals(1, report.lines().filter(s -> s.startsWith("DEADLOCK  <AccountSignal:")).count(), report);
         assertTrue(report.lines().anyMatch(s -> s.equals("Input values: 73")), report);
@@ -135,9 +135,8 @@ class CommandTimeoutTest {
         assertFalse(report.contains("UNKNOWN"), report);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"deadlock", "deadlock-shared"})
-    void courseLauncherReachesTheSeventhEntryByDefault(String analysis) throws Exception {
+    @Test
+    void courseLauncherReachesTheSeventhEntryByDefault() throws Exception {
         Files.writeString(work.resolve("Seven.java"), """
                 public class Seven {
                     public static void main(String[] args) throws InterruptedException {
@@ -148,7 +147,7 @@ class CommandTimeoutTest {
                     }
                 }
                 """);
-        String report = run(45, "-cp", work.toString(), "-m", "Seven", "-a", analysis);
+        String report = run(45, "-cp", work.toString(), "-m", "Seven", "-a", "deadlock");
         assertTrue(report.contains("MAX_TOTAL_LOOP_ITERATIONS=7 "), report);
         assertTrue(report.contains("DEADLOCK  <Seven:") && report.contains("replay OK"), report);
     }

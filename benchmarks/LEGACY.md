@@ -2,7 +2,7 @@
 
 这是早期不可重入锁模型的备份。[当前默认基准](README.md) 直接分析普通 Java 源码。
 
-**推荐用 [Java-Deadlocks](https://github.com/abelunibo/Java-Deadlocks/tree/a6a24359e7a337c870400dfa3a7bf000e399f062) 挑小案例，用本目录的 `Sync` 版本做回归。** JPF 补充六线程环和多次等待，jcstress 和 CERT 提供无环对照。直接编译上游样例得到的兼容性记录与改写后的正确性数据分开保存。参见[本次结果](RESULTS.md)和[项目语义](../架构.md)。
+归档任务用于核对历史输入和循环模型。普通 Java 的重入、共享内存和等待通知实验见[原生 Java 基准](README.md)。
 
 ## 快速运行
 
@@ -31,7 +31,7 @@ $classes = 'analyzer\build\classes\java\subjects'
 
 ### 可复用的模式
 
-[PublishedPatterns.java](../analyzer/src/subjects/java/PublishedPatterns.java) 独立实现 16 个协议模型。部分源程序故意有相同的锁序，考查的是调用、创建和锁身份的不同表达。下表中数字是预期环长，0 表示界内无环。[原版探测记录](results/upstream.tsv)给出 12 个 Java-Deadlocks 模式、JPF DiningPhil 和另外两个排除用例的原始路径、版本与散列。JPF JoinTest 和 jcstress 只核对了固定版本的源码。
+[PublishedPatterns.java](../analyzer/src/subjects/java/PublishedPatterns.java) 独立实现 16 个协议模型。部分源程序故意有相同的锁序，考查的是调用、创建和锁身份的不同表达。下表中数字是预期环长，0 表示界内无环。[原版探测记录](results/legacy/upstream.tsv)给出 12 个 Java-Deadlocks 模式、JPF DiningPhil 和另外两个排除用例的原始路径、版本与散列。JPF JoinTest 和 jcstress 只核对了固定版本的源码。
 
 | 来源和入口 | 模型及环长 | 保留的关键性质和缩减 |
 |---|---|---|
@@ -93,18 +93,9 @@ java benchmarks/loops/MarkLoops.java $out analyzer/src/subjects/java/Demo.java a
 
 使用空目录或新目录，传入同一程序的所有 Java 源文件。[MarkLoops](loops/MarkLoops.java) 通过 JDK 编译器的语法树定位循环体，在内存中插入 `deadlock.markers.LoopBody.enter()`，保持原文件及行号。分析器仅将该保留签名的静态原生调用解释为内部计数事件，方法内有显式标记时禁用重复推断。不要手写标记、部分插入或在源码中遮蔽 `deadlock` 包名。它不扩展其他语义，例如数组和迭代器仍不支持。
 
-## 复查原版兼容性
+## 复查上游程序
 
-首次运行前用 Git 获取两个项目的对象（不检出源文件也可以）。[probe.py](probe.py) 固定了版本和路径。它逐项从 Git 读取并单独编译，禁用注解处理器，不运行上游的构建脚本和应用程序。两个同名类也不会彼此覆盖。
-
-```powershell
-git clone --no-checkout https://github.com/abelunibo/Java-Deadlocks.git build/java-deadlocks
-git clone --no-checkout https://github.com/javapathfinder/jpf-core.git build/jpf-core
-.\gradlew.bat :analyzer:installDist
-python benchmarks/probe.py --jd build/java-deadlocks --jpf build/jpf-core
-```
-
-输出为 `analyzer/build/benchmarks/upstream.tsv`。`original` 为上游源码，`no-args` 只删除未使用的 `main` 参数。还可用 `--dist` 指定另一份安装目录、`--out` 指定输出文件。仓库中的 [upstream.tsv](results/upstream.tsv) 是引入普通 Java 前端之前的历史记录。使用当前版本会得到新的判定。只做常规回归、调度和循环测试时无需 Python。汇总或复查上游使用 Python 3.9+ 标准库。
+[历史数据](results/legacy/upstream.tsv)保存了引入 Java 前端之前的入口兼容性记录，其中 `original` 是上游源码，`no-args` 删除了未使用的 `main` 参数。当前 [probe.py](probe.py) 直接分析保留原始签名的 15 个入口，命令和输出位置见[上游测试](JAVA.md)。
 
 ## 早期 Sync 模型
 

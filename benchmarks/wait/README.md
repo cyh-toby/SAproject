@@ -23,7 +23,7 @@
 
 `WrongWaiter` 中的一个可行顺序是两个工作线程先后调用 `wait`，主线程写入 `go = true` 后只唤醒第二个线程，随后等待第一个线程退出。第二个线程拿回锁时发现 `done` 仍为假，重新等待。能令 `done` 成立的第一个线程仍在等待集合中。这个例子能检查只唤醒一个线程、唤醒目标的非确定选择以及 Mesa 式重新检查条件。
 
-例如 `WrongWaiter` 需要两名线程合计等待三次才能看到上述阻塞。测试使用项目默认界限。共享版会自动增加纯等待循环的重试深度。带写入等业务逻辑的循环仍使用全局迭代预算。
+例如 `WrongWaiter` 需要两名线程合计等待三次才能看到上述阻塞。测试使用项目默认界限。分析器会自动增加纯等待循环的重试深度。带写入等业务逻辑的循环仍使用全局迭代预算。
 
 ## 复测
 
@@ -31,9 +31,9 @@
 .\gradlew.bat :analyzer:test --tests deadlock.bench.WaitBenchmarkTest
 .\gradlew.bat :analyzer:installDist
 $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
-& $cli analyze benchmarks/wait/MesaRetry.java --shared
-& $cli analyze benchmarks/wait/MesaRetry.java --shared --input 0=0
-& $cli analyze benchmarks/wait/ReacquireCycle.java --shared
+& $cli analyze benchmarks/wait/MesaRetry.java
+& $cli analyze benchmarks/wait/MesaRetry.java --input 0=0
+& $cli analyze benchmarks/wait/ReacquireCycle.java
 ```
 
 [测试驱动](../../analyzer/src/test/java/deadlock/bench/WaitBenchmarkTest.java) 编译源文件后直接分析字节码。48 次查询中，预期 10 次全局阻塞、6 次环、32 次界内无环。阳性会核对输入、通知配对或等待边种类。直接在普通 JVM 中运行目标程序可能永久阻塞。

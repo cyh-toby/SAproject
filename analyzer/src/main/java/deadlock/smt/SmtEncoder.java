@@ -7,7 +7,6 @@ import deadlock.model.EventGraph;
 import deadlock.model.Expr;
 import deadlock.model.Program;
 import deadlock.model.SharedGraph;
-import deadlock.model.ThreadPaths;
 import org.sosy_lab.common.ShutdownManager;
 import org.sosy_lab.common.ShutdownNotifier;
 import org.sosy_lab.java_smt.api.FormulaManager;
@@ -24,8 +23,6 @@ import java.util.concurrent.TimeUnit;
 public final class SmtEncoder {
     private SmtEncoder() {}
 
-    private static final int MAX_JAVA_SEEDS = 1024;
-
     /** An incomplete pure waiting loop calls for a deeper graph, never a negative verdict. */
     public record Result(Candidate candidate, String unknownReason, boolean deepenWaits) {
         public Result(Candidate candidate, String unknownReason) {
@@ -33,23 +30,19 @@ public final class SmtEncoder {
         }
     }
 
-    /** Graph for the witness, a reachable gap, or one representative negative path. */
-    public record JavaResult(Result result, EventGraph graph, int paths, long expansionNanos,
-                             boolean beforeWrites, ThreadPaths replay) {}
-
-    public record SharedResult(Result result, SharedGraph compiled, int candidates,
+    public record JavaResult(Result result, SharedGraph compiled, int candidates,
                                int refinedReads, long expansionNanos, int waitDepth) {}
 
     /** One guarded formula for every thread, with incremental cycle, array and gap checks. */
-    public static SharedResult solveShared(Program.JavaExpansion program, Bounds bounds,
+    public static JavaResult solveJava(Program.JavaExpansion program, Bounds bounds,
                                            long timeoutMillis, Map<Integer, Integer> fixed) throws Exception {
-        if (program == null || program.sharedBuilder() == null) {
-            throw new IllegalArgumentException("Shared analysis requires a native Java entry");
+        if (program == null || program.builder() == null) {
+            throw new IllegalArgumentException("Expected a native Java entry");
         }
         return withSolver(timeoutMillis, true, (formulas, prover, shutdown) -> {
             var ints = new JavaInts(formulas, prover, shutdown, program.inputs(), fixed);
             // For unconstrained Java entries the only restrictions are typed
-            // fixed arguments, already checked by JavaInts. Avoid a seed query.
+            // fixed arguments, already checked by JavaInts. Skip the initial query.
             var domain = program.domainFor(fixed);
             if (domain != Expr.ONE) {
                 prover.addConstraint(ints.guard(domain));
@@ -61,7 +54,7 @@ public final class SmtEncoder {
             while (true) {
                 shutdown.shutdownIfNecessary();
                 long start = System.nanoTime();
-                var compiled = program.sharedBuilder().build(bounds, fixed, check).slice();
+                var compiled = program.builder().build(bounds, fixed, check).slice();
                 expansion += System.nanoTime() - start;
                 // Nested monitor protocols can block on the very first pass.
                 // Cap each thread's local expansion only. The original total
@@ -73,7 +66,7 @@ public final class SmtEncoder {
                     probe = false;
                     var shallow = new Bounds(bounds.maxCallDepth(), 1, bounds.maxThreadDepth(), bounds.maxThreads());
                     start = System.nanoTime();
-                    var first = program.sharedBuilder().build(shallow, fixed, check).slice();
+                    var first = program.builder().build(shallow, fixed, check).slice();
                     expansion += System.nanoTime() - start;
                     if (first.graph().events().size() < compiled.graph().events().size()) {
                         prover.push();
@@ -82,7 +75,7 @@ public final class SmtEncoder {
                         var hit = new PrefixEncoding(formulas, prover, shutdown, ints, first.graph(), memory)
                                 .solve(bounds, true);
                         if (hit.candidate() != null) {
-                            return sharedResult(program, hit, first, memory, expansion, check);
+                            return javaResult(program, hit, first, memory, expansion, check);
                         }
                         prover.pop();
                         ints.dropReads(program.inputs().size());
@@ -102,12 +95,12 @@ public final class SmtEncoder {
                     check.deepenWaits();
                     continue;
                 }
-                return sharedResult(program, result, compiled, memory, expansion, check);
+                return javaResult(program, result, compiled, memory, expansion, check);
             }
         });
     }
 
-    private static SharedResult sharedResult(Program.JavaExpansion program, Result result,
+    private static JavaResult javaResult(Program.JavaExpansion program, Result result,
             SharedGraph graph, SharedMemory memory, long expansion, ExpansionChecks check) {
         var decoded = result.candidate();
         if (decoded != null) {
@@ -115,111 +108,8 @@ public final class SmtEncoder {
             result = new Result(new Candidate(decoded.inputs().subList(0, program.inputs().size()),
                     decoded.prefix(), decoded.cycle(), decoded.blocked(), decoded.wakeups()), null);
         }
-        return new SharedResult(result, graph, memory.candidates, memory.refinedReads,
+        return new JavaResult(result, graph, memory.candidates, memory.refinedReads,
                 expansion - check.solverNanos, check.waitDepth());
-    }
-
-    /**
-     * Use one incremental context for input discovery and scheduling. A seed
-     * selects branches but is never asserted as the only possible input.
-     * Only partitions checked in full are excluded from subsequent queries.
-     */
-    public static JavaResult solveJava(Program.JavaExpansion program, Bounds bounds,
-                                       long timeoutMillis, Map<Integer, Integer> fixed) throws Exception {
-        return withSolver(timeoutMillis, true, (formulas, prover, shutdown) -> {
-            var ints = new JavaInts(formulas, prover, shutdown, program.inputs(), fixed);
-            var bool = formulas.getBooleanFormulaManager();
-            var domain = program.domainFor(fixed);
-            prover.addConstraint(ints.guard(domain));
-            // With a singleton input domain the argument validation in JavaInts
-            // already gives the first seed. No initial model query is needed.
-            boolean concrete = domain == Expr.ONE && fixed.size() == program.inputs().size();
-            int paths = 0;
-            long expansion = 0;
-            String gap = null;
-            EventGraph representative = null;
-            EventGraph lastClear = null;
-            var local = !concrete && program.builder() instanceof Program.LocalTraceBuilder builder
-                    ? new LocalPathSearch(builder, bounds, fixed, ints, prover, bool, shutdown) : null;
-            while ((paths == 0 && concrete) || !prover.isUnsat()) {
-                shutdown.shutdownIfNecessary();
-                if (paths >= MAX_JAVA_SEEDS) {
-                    gap = "Symbolic Java seed limit " + MAX_JAVA_SEEDS + " reached with inputs remaining";
-                    break;
-                }
-                List<Integer> seed;
-                if (paths == 0 && concrete) {
-                    seed = java.util.stream.IntStream.range(0, fixed.size()).mapToObj(fixed::get).toList();
-                } else {
-                    try (var model = prover.getModel()) {
-                        seed = ints.decode(model);
-                    }
-                }
-                Program.JavaPath path;
-                if (local == null) {
-                    long start = System.nanoTime();
-                    path = program.builder().build(bounds, fixed, seed);
-                    expansion += System.nanoTime() - start;
-                    paths++;
-                } else {
-                    path = local.next(seed, MAX_JAVA_SEEDS);
-                    expansion = local.expansionNanos();
-                    paths = local.seeds();
-                }
-                var condition = ints.guard(path.guard());
-                if (!sameSchedule(lastClear, path.graph())) {
-                    prover.push(condition);
-                    var result = schedule(formulas, prover, shutdown, ints, path.graph(), null, bounds);
-                    if (result.candidate() != null) {
-                        return new JavaResult(result, path.graph(), paths, expansion, false,
-                                local == null ? null : local.replay());
-                    }
-                    prover.pop();
-                    if (result.unknownReason() != null && path.beforeWrites() != null) {
-                        // The conflicting store might itself be behind a blocked lock.
-                        // Keep the original gap unless the restricted prefix has a cycle.
-                        prover.push(condition);
-                        var early = schedule(formulas, prover, shutdown, ints, path.beforeWrites(), null, bounds);
-                        if (early.candidate() != null) {
-                            return new JavaResult(early, path.beforeWrites(), paths, expansion, true,
-                                    local == null ? null : local.replay());
-                        }
-                        prover.pop();
-                    }
-                    if (result.unknownReason() == null) lastClear = path.graph();
-                    // A gap on one input cannot hide a real cycle on a different input.
-                    if (gap == null) {
-                        gap = result.unknownReason();
-                        representative = path.graph();
-                    }
-                } else if (gap == null) {
-                    // Same constraints, possibly different source locations.
-                    representative = path.graph();
-                }
-                if (path.guard() == Expr.ONE) break;
-                prover.addConstraint(bool.not(condition));
-                ints.clearExpressionCache();
-            }
-            if (paths == 0) gap = "No valid entry inputs satisfy the requested domain and fixed arguments";
-            return new JavaResult(new Result(null, gap), representative, paths, expansion, false, null);
-        });
-    }
-
-    // Memoize only one proved-clear schedule within this analysis. Different
-    // input regions may generate identical concrete lock, join and budget
-    // constraints. We still have to exclude each path guard individually.
-    private static boolean sameSchedule(EventGraph a, EventGraph b) {
-        if (a == null || !a.javaThreads() || !b.javaThreads()
-                || a.threadCount() != b.threadCount() || a.events().size() != b.events().size()) return false;
-        for (int i = 0; i < a.events().size(); i++) {
-            var x = a.events().get(i);
-            var y = b.events().get(i);
-            if (x.tid() != y.tid() || x.kind() != y.kind() || x.unknown() != y.unknown()
-                    || x.guard() != Expr.ONE || y.guard() != Expr.ONE
-                    || x.arg().op() != Expr.Op.CONST || y.arg().op() != Expr.Op.CONST
-                    || x.arg().value() != y.arg().value()) return false;
-        }
-        return true;
     }
 
     /**
@@ -250,7 +140,7 @@ public final class SmtEncoder {
         for (var e : graph.events()) {
             if (e.guard() != Expr.ONE) return null;
             if (count[e.tid()] == 2) continue;
-            kept.add(e); // retain original ids so shared replay checks the full graph
+            kept.add(e); // retain original ids so replay checks the full graph
             if (e.kind() == Event.Kind.REQUIRE) count[e.tid()]++;
         }
         if (kept.size() * 2 > graph.events().size()) return null;

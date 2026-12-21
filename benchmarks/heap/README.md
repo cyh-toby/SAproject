@@ -17,16 +17,9 @@
 
 [符号清单](cases.tsv) 覆盖 16 个入口，其中 8 个有环，8 个无环。[定值清单](fixed.tsv) 给每对程序各输入该正例的触发值和 0，共 32 次查询，其中 8 次有环，24 次无环。可以将每行的类名和输入原样交给 JPF。定值对照只检查选定的输入，符号查询遍历的输入域为整个 Java `int` 范围。
 
-## 实测覆盖变化
+## 实测结果
 
-[逐项结果](../results/heap.tsv)中的 `old` 是 [6912a96](https://github.com/cyh-toby/SAproject/commit/6912a9650c0840653f6beb5d8853130d3ce9083a) 的共享版。`cases` 行的输入列是预期见证，分析时不固定参数。`fixed` 行在分析时绑定该输入。
-
-| 查询 | 旧共享版 | 轻量版 | 新共享版 |
-|---|---|---|---|
-| 16 个符号入口 | 16 未知 | 3 无环、13 未知 | 8 有环、8 无环 |
-| 32 个定值输入 | 4 无环、28 未知 | 11 无环、21 未知 | 8 有环、24 无环 |
-
-新共享版的 8 个符号见证均找到预期触发值并通过事件重放。定值输入的 [JPF 对照](../jpf/heap.tsv)全部与标签和新共享版一致。另见[外部原版程序复测](EXTERNAL.md)。
+本轮检查了清单中的全部 48 次查询。符号查询找到 8 个等待环，8 个界内无环。8 个见证均给出预期触发值并通过重放。定值查询中 8 次有环，24 次界内无环，与 [JPF](../jpf/heap.tsv) 逐项一致。另见[公开程序中的共享堆访问](EXTERNAL.md)。
 
 ## 复测
 
@@ -36,9 +29,9 @@
 .\gradlew.bat :analyzer:test --tests deadlock.bench.SharedHeapBenchmarkTest
 .\gradlew.bat :analyzer:installDist
 $cli = '.\analyzer\build\install\analyzer\bin\analyzer.bat'
-& $cli analyze benchmarks/heap/DispatchSwitch.java --shared
-& $cli analyze benchmarks/heap/DispatchSwitch.java --shared --input 0=0
-& $cli analyze benchmarks/heap/DispatchOverride.java --shared
+& $cli analyze benchmarks/heap/DispatchSwitch.java
+& $cli analyze benchmarks/heap/DispatchSwitch.java --input 0=0
+& $cli analyze benchmarks/heap/DispatchOverride.java
 ```
 
 [测试驱动](../../analyzer/src/test/java/deadlock/bench/SharedHeapBenchmarkTest.java) 编译程序后分析字节码。对正例，除判定、输入和环长度外，还验证等待边种类，以及具体重放时确有其他线程的写入供给读取。直接在普通 JVM 上执行这些程序可能永久阻塞。
