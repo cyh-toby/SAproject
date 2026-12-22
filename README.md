@@ -1,6 +1,6 @@
 # SAproject · Java 有界死锁分析
 
-[架构、SMT 推导与实测结果](架构.md) · [演讲准备与现场演示](docs/talk/README.md) · [实验明细](docs/talk/experiments.md)
+**[项目报告（供助教阅读）](Report.md)** · [答辩 PPT](12.22pre/陈易涵报告（统一实验）.pptx) · [现场演示](docs/talk/README.md) · [实验明细](docs/talk/experiments.md)
 
 这是一个与 `sa-labs` 作业使用同一套入口的 Tai-e 全程序分析。给定普通 Java 源码或类文件，分析器通过符号执行和 SMT 搜索**一组入口参数和一段线程调度**，使线程形成循环等待，或使所有存活线程都阻塞且至少一人仍在等待通知。程序可以直接使用 Java 的线程、锁、共享字段、数组和等待通知。分析器读取代码，在模型上重放求得的调度。
 
@@ -92,7 +92,7 @@ java "-Djava.library.path=analyzer/build/smt-native" -jar analyzer/build/tai-e-d
 - 支持对象、实例方法、构造器、一维数组的符号长度和下标、线程私有数据、共享字段和线程启动前的简单类初始化。支持 `Thread` 子类、匿名类、`Runnable`、常见 Lambda 与方法引用、`start`、直接调用 `run`、`currentThread` 和无限期 `join`。
 - `synchronized` 代码块、实例同步方法、静态同步方法及默认构造的 `ReentrantLock.lock/unlock` 均按可重入语义建模。一个对象的内置监视器和它作为显式锁时的状态各自独立。
 - 假设无异步中断、无外部取消、常规控制台输出正常结束，有限 `sleep` 不引入等待边。只分析受支持的正常路径。可能抛出的未建模操作、并发类初始化、定时等待、显式使用线程对象监视器、线程池和未知库调用等会截断对应路径。超出普通指令展开资源限额也报告覆盖缺口。
-- 找到候选后，按事件顺序重算读值、锁所有权、线程生命周期、通知对象和阻塞位置。详见[架构设计](架构.md)和[原版 Java 基准](benchmarks/JAVA.md)。
+- 找到候选后，按事件顺序重算读值、锁所有权、线程生命周期、通知对象和阻塞位置。详见[项目报告](Report.md)和[原版 Java 基准](benchmarks/JAVA.md)。
 
 ### 单文件和编译目录
 
@@ -152,7 +152,7 @@ javac -g --release 17 -d build/classes analyzer/src/test/pku/LockOrder.java
 
 ## 基准与验证
 
-[实验汇总](docs/talk/experiments.md)覆盖 146 个公开入口、3,085 次有预期结论的 Java 调度与内存查询、292 个 JPF 定值对照，以及循环预算 0 至 7 的完整测试。运行 `python -B docs/talk/check_results.py` 可核对随仓库保存的表格。
+[统一实验](docs/talk/experiments.md)让本工具、Java Pathfinder 和 iGoodlock 分别运行同一批 [146 个公开入口](benchmarks/results/public/unified.tsv)和 [292 组有预设答案的固定输入](benchmarks/jpf/unified.tsv)。[判定汇总](benchmarks/results/comparison.tsv)列出明确率或候选完成率、精确率和召回率。[计时汇总](benchmarks/results/reused.tsv)列出复用 JVM 时完整分析的单项耗时中位数。另有 3,085 次调度与内存回归查询及循环预算 0 至 7 的测试。运行 `python -B docs/talk/check_results.py` 可核对随仓库保存的表格。
 
 在同一 JVM 内连续调用 `Analyzer.analyze` 时，可将调用循环放入 `try (var batch = deadlock.smt.SolverBatch.open()) { ... }`。原生 Java 基准已采用这种方式。每次分析仍独立创建求解器、断言和超时计时器。批处理只在当前线程短期复用 Z3 公式上下文，退出时释放。单独运行命令无需设置。
 

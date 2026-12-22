@@ -35,7 +35,7 @@ def compare(rows, tables):
     goodlock = read(HERE / "igoodlock.tsv")
     core = {k for k, r in rows.items() if r["group"] == GROUPS["core"]}
     extra = {"jd-" + name for name in EXTRA}
-    expected = {k for k, r in rows.items() if r["group"] != "未测 JPF"} | extra
+    expected = {k for k, r in rows.items() if r["group"] != "补充对照"} | extra
     if len(jpf) != 84 or {r["id"] for r in jpf} != expected:
         raise ValueError("Expected 80 archived JPF main entries and 4 extra methods")
     if len(goodlock) != 40 or {r["id"] for r in goodlock} != core:

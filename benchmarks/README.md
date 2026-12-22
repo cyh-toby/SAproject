@@ -1,6 +1,6 @@
 # 原生 Java 死锁基准
 
-[公开程序与工具对照](results/public/README.md)覆盖 146 个主入口。[正确性专项](../docs/talk/experiments.md)包括[双参数整数与成对反例](paired/README.md)、[等待通知协议](protocols/README.md)与[按版本选择对象的共享读写](routing/README.md)。这三组合计 17 个普通 Java 程序、271 次分析，另附 JPF 差异复核记录。
+[统一实验](results/public/README.md)对本工具、JPF 和 iGoodlock 使用相同的 146 个公开入口和 292 组自建固定输入。[正确性专项](../docs/talk/experiments.md)包括[双参数整数与成对反例](paired/README.md)、[等待通知协议](protocols/README.md)与[按版本选择对象的共享读写](routing/README.md)。这三组合计 17 个普通 Java 程序、271 次分析，另附 JPF 差异复核记录。
 
 [等待与通知专项](wait/README.md)检查 16 个原生 Java 程序，包括通知丢失、单播选错等待者、广播、醒后复查、重入和重新取锁成环。另有 [JPF 对照](jpf/wait.tsv)与[外部程序实测](wait/EXTERNAL.md)。
 
@@ -67,7 +67,7 @@ python -B benchmarks/summarize.py
 
 ### 独立工具和上游程序
 
-- [JPF 对照](jpf/README.md)在同一批 Java 字节码上检查了 55 组具体输入，14 组有环、41 组无环，全部与 Tai-e 及预期一致。这些输入已包含在手写集内。
+- [固定输入对照](jpf/README.md)覆盖 7 组自建基准。其中手写 Java 组有 55 个程序与输入组合，14 组有环、41 组无环，全部与 JPF 及预期一致。
 - [未经修改的 15 个 Java 入口](JAVA.md)单独使用循环预算 12，11 个有环、4 个界内无环。
 - [JaConTeBe 的 16 个原版资源死锁驱动](jacontebe/upstream.tsv)中，15 个静态入口均返回 `UNKNOWN`，另 1 个只有 JUnit 实例测试。原版驱动仍受库调用、类初始化和入口约定限制。表中的 8 个提取程序只保留相关锁协议。
 

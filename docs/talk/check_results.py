@@ -26,15 +26,42 @@ def check(condition, label):
         raise ValueError("Check failed: " + str(label))
 
 
-def public():
+def unified():
+    # Recompute each row of comparison.tsv from the paired per-input records.
+    subprocess.run([sys.executable, "-B", PUBLIC / "score_all.py", "--check"], check=True)
+    subprocess.run([sys.executable, "-B", PUBLIC / "reuse.py", "--check"], check=True)
+    rows = read(PUBLIC / "unified.tsv")
+    check(Counter(r["analyzer"] for r in rows) ==
+          {CYCLE: 35, STOP: 6, CLEAR: 62, "UNKNOWN": 43}, "public coverage chart")
+    check(Counter(r["jpf"] for r in rows) == {CYCLE: 49, CLEAR: 65, "UNKNOWN": 32}, "public JPF")
+    check(Counter(r["igoodlock"] for r in rows) ==
+          {"CANDIDATE": 36, "NO_CANDIDATE": 86, "UNKNOWN": 24}, "public iGoodlock")
+    both = [r for r in rows if "UNKNOWN" not in (r["analyzer"], r["jpf"])]
+    check(len(both) == 97 and sum(r["analyzer"] != CLEAR for r in both) == 40, "public overlap")
+    different = [r["id"] for r in both if (r["analyzer"] == CLEAR) != (r["jpf"] == CLEAR)]
+    check(different == ["jpf-example-DiningPhil"], "public disagreement")
+    check({r["id"] for r in rows if r["jpf"] == "UNKNOWN" and r["analyzer"] in (STOP, CYCLE)}
+          == {"jd-three"}, "unscored witness")
+    check({r["id"] for r in rows if r["jpf"] == "UNKNOWN" and r["igoodlock"] == "CANDIDATE"}
+          == {"jd-simple"}, "unscored candidate")
+    check({r["id"] for r in rows if r["jpf"] == CLEAR and r["igoodlock"] == "CANDIDATE"}
+          == {"jd-serial", "ucla-NotADeadlock"}, "discordant public candidates")
+    check(sum(r["jpf"] == CYCLE and r["igoodlock"] == "CANDIDATE" for r in rows) == 33,
+          "public candidate hits")
+    for source in sorted({item["source"] for item in rows}):
+        print(source, Counter(r["analyzer"] for r in rows if r["source"] == source))
+
+
+def archived_public():
     # Also check entry IDs, bounds, replay, timeouts and serial timing aggregates.
-    subprocess.run([sys.executable, "-B", PUBLIC / "summarize.py", "--out", PUBLIC, "--check"], check=True)
+    subprocess.run([sys.executable, "-B", PUBLIC / "summarize.py", "--out", PUBLIC, "--check"],
+                   check=True, stdout=subprocess.DEVNULL)
     inputs = {r["id"]: r for r in read(PUBLIC / "inputs.tsv")}
     current = {r["id"]: r["verdict"] for r in read(PUBLIC / "cases.tsv")}
     jpf = {r["id"]: r["verdict"] for r in read(PUBLIC / "jpf.tsv") if r["id"] in inputs}
     core = {key for key, item in inputs.items() if item["group"] == "核心并发"}
     check(len(inputs) == 146 and len(jpf) == 80 and len(core) == 40, "public corpus sizes")
-    check(Counter(current.values()) == {CYCLE: 35, STOP: 6, CLEAR: 61, "UNKNOWN": 44}, "coverage chart")
+    check(Counter(current.values()) == {CYCLE: 35, STOP: 6, CLEAR: 61, "UNKNOWN": 44}, "earlier run")
     check(Counter(jpf[k] for k in core) == {CYCLE: 34, CLEAR: 6}, "core labels")
     check(all(current[k] == jpf[k] for k in core), "core judgments")
     common = {k for k, v in jpf.items() if v in (CYCLE, CLEAR) and current[k] != "UNKNOWN"}
@@ -52,8 +79,6 @@ def public():
     different = {r["id"] for r in read(PUBLIC / "igoodlock.tsv")
                  if (r["status"] == "CANDIDATE") != (jpf[r["id"]] == CYCLE)}
     check(different == {"jd-serial", "jd-arrayJoin", "jd-joinSelf", "jd-lockJoin"}, "iGoodlock candidates")
-    for source in sorted({item["source"] for item in inputs.values()}):
-        print(source, Counter(current[k] for k in inputs if inputs[k]["source"] == source))
 
 
 def path_measurements():
@@ -71,6 +96,7 @@ def path_measurements():
 
 
 def differential(fresh):
+    paired = {(r["entry"], r["inputs"]): r for r in read(BENCH / "jpf/unified.tsv")}
     summaries = read(RESULTS / "jpf.tsv")
     suites = ("java", "shared", "heap", "wait", "paired", "protocols", "routing")
     check(len(summaries) == len(suites) and {r["suite"] for r in summaries} == set(suites), "JPF suites")
@@ -90,6 +116,9 @@ def differential(fresh):
         for r in rows:
             key = r["class"], r["inputs"]
             check(key not in seen and r["taie"] == r["expected"], key)
+            rerun = paired[key]
+            check((rerun["source"], rerun["expected"], rerun["analyzer"], rerun["jpf"]) ==
+                  (suite, r["expected"], r["taie"], r["jpf"]), ("fixed rerun", key))
             seen.add(key)
             verdict = CYCLE if r["taie"] == STOP else r["taie"]
             check(str(verdict == r["jpf"]).lower() == r["match"], key)
@@ -98,7 +127,15 @@ def differential(fresh):
     # Keep the independently audited mismatch visible in both the tables and output.
     print("Concrete JPF comparisons", len(seen), "disagreements", mismatches)
     check(mismatches == [(("TwinWake", "13"), CYCLE, CLEAR)], "published JPF difference")
-    check(len(seen) == 292, "distinct program/input pairs")
+    check(len(seen) == 292 and paired.keys() == seen, "distinct program/input pairs")
+    check(Counter(r["expected"] for r in paired.values()) == {CYCLE: 58, STOP: 11, CLEAR: 223},
+          "fixed labels")
+    check(Counter(r["igoodlock"] for r in paired.values()) == {"CANDIDATE": 16, "NO_CANDIDATE": 276},
+          "fixed candidates")
+    extra = [r["entry"] for r in paired.values() if r["igoodlock"] == "CANDIDATE" and r["expected"] == CLEAR]
+    check(sorted(extra) == ["FlagAfterLock", "LoopSerial", "RotatedSerial"], "fixed false positives")
+    check(sum(r["entry"] == "VersionedRoute" and r["expected"] == CYCLE and r["igoodlock"] == "NO_CANDIDATE"
+              for r in paired.values()) == 24, "VersionedRoute join cycles")
 
 
 def regression(fresh):
@@ -165,7 +202,9 @@ if __name__ == "__main__":
     parser.add_argument("--jpf", type=Path, nargs="?", const=BUILD / "benchmarks/jpf-all",
                         help="Also compare a fresh compare.py --all output directory with the stored reports.")
     args = parser.parse_args()
-    public()
+    unified()
     path_measurements()
     differential(args.jpf)
     regression(args.build)
+    archived_public()
+    print("Archived subgroup and expanded-bound runs also verified.")

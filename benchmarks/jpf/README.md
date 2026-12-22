@@ -2,7 +2,9 @@
 
 我们把 7 组原生 Java 基准编译成字节码，给本项目和 Java Pathfinder（JPF）传入相同的参数。对 292 个不同的程序与输入组合，分析器的判定全部符合预期，其中 291 项与 JPF 一致。唯一的分歧来自 `TwinWake(13)` 中对两名等待者连续调用 `notify()` 的处理。
 
-## 实测结果
+[三方逐项结果](unified.tsv)在相同的 292 组输入上加入了 iGoodlock 的首条轨迹候选。[判定实验](../results/comparison.tsv)对每组输入单独启动 JVM，时限为 30 秒。[计时实验](../results/reused.tsv)复用各自的 JVM，测量从工具入口调用到报告输出的完整耗时。复现步骤见[三方实验说明](../results/public/README.md)。
+
+## JPF 与本工具的分组核对
 
 表中的有环、全局阻塞和无环分别对应分析器的 `DEADLOCK`、`GLOBAL_BLOCKED` 和 `NO_DEADLOCK_WITHIN_BOUNDS`。[汇总表](../results/jpf.tsv)同时记录了每组查询的数量、与预期一致的项数及分析器 JAR 的 SHA-256。每组的明细列出了具体参数、两边的结论和 JPF 探索的新状态数。
 

@@ -1,0 +1,7 @@
+dataset	tool	total	positive	negative	unknown	timeouts	completion_pct	median_ms	total_s	reference	labeled	labeled_positive	tp	fp	negative_on_positive	unknown_on_positive	unscored_positive	precision_pct	recall_pct
+public	analyzer	146	41	62	43	0	70.5	1318.668	212.112	jpf	114	49	40	0	1	8	1	100.0	81.6
+public	jpf	146	49	65	32	10	78.1	803.111	518.202	-	-	-	-	-	-	-	-	-	-
+public	igoodlock	146	36	86	24	4	83.6	834.774	294.716	jpf	114	49	33	2	15	1	1	94.3	67.3
+fixed	analyzer	292	69	223	0	0	100.0	1452.248	438.518	expected	292	69	69	0	0	0	0	100.0	100.0
+fixed	jpf	292	70	222	0	0	100.0	853.473	269.743	expected	292	69	69	1	0	0	0	98.6	100.0
+fixed	igoodlock	292	16	276	0	0	100.0	884.071	269.47	expected	292	69	13	3	56	0	0	81.3	18.8

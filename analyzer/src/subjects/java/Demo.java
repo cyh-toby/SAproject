@@ -1,4 +1,4 @@
-// J1 from 架构.md. Compile this input for analysis, never invoke the native methods.
+// Legacy J1 example. Compile this input for analysis, never invoke the native methods.
 class Sync {
     interface Target { void run(int x); }
     static native void lock_require(int lockId);

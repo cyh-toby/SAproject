@@ -1,6 +1,6 @@
 # 用 ReadyJoin 讲清符号执行和 SMT
 
-[现场演示 02、03](README.md) · [完整算法与代码索引](../../架构.md) · [原程序](../../benchmarks/shared/ReadyJoin.java) · [移动写入后的程序](../../benchmarks/shared/ReadyAfterJoin.java)
+[现场演示 02、03](README.md) · [完整算法与代码索引](../../Report.md) · [原程序](../../benchmarks/shared/ReadyJoin.java) · [移动写入后的程序](../../benchmarks/shared/ReadyAfterJoin.java)
 
 ![从 Java 到死锁见证](figures/paths.svg)
 

@@ -1,34 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 1280 680" role="img" aria-labelledby="title desc">
-  <title id="title">146 个公开 Java 入口的分析结果</title>
-  <desc id="desc">默认界限下，等待环 35 项，全局阻塞 6 项，界内未发现 61 项，未知 44 项。与 JPF 共同给出结论的 72 项判断一致。</desc>
-  <style>text{font:22px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#173649}.title{font-weight:700;font-size:32px}.label{font-weight:700;font-size:24px}.big{font-weight:700;font-size:34px}.sub{fill:#506475;font-size:20px}</style>
-  <rect width="1280" height="680" fill="white" rx="12"/>
-  <text class="title" x="56" y="62">146 个公开入口中，102 个得到明确结论（69.9%）</text>
-  <text class="sub" x="56" y="106">普通循环总预算 7，调用深度 4，每项限时 30 秒。等待环与全局阻塞均已通过事件重放。</text>
-  <rect x="56" y="142" width="280" height="70" fill="#255eaa"/>
-  <rect x="336" y="142" width="48" height="70" fill="#7156a7"/>
-  <rect x="384" y="142" width="488" height="70" fill="#087266"/>
-  <rect x="872" y="142" width="352" height="70" fill="#bdcdd8"/>
-  <rect x="56" y="255" width="22" height="22" rx="4" fill="#255eaa"/>
-  <rect x="346" y="255" width="22" height="22" rx="4" fill="#7156a7"/>
-  <rect x="636" y="255" width="22" height="22" rx="4" fill="#087266"/>
-  <rect x="975" y="255" width="22" height="22" rx="4" fill="#bdcdd8"/>
-  <text x="93" y="275" class="label">等待环　35</text>
-  <text x="383" y="275" class="label">全局阻塞　6</text>
-  <text x="673" y="275" class="label">界内未发现　61</text>
-  <text x="1012" y="275" class="label">未知　44</text>
-  <path d="M56 337H1224" stroke="#c5d1da" stroke-width="2"/>
-  <text class="title" x="56" y="400">其中 80 个入口与 JPF 默认搜索对照</text>
-  <rect x="56" y="439" width="536" height="132" rx="10" fill="#e1f4ef"/>
-  <rect x="610" y="439" width="298" height="132" rx="10" fill="#e9f1fc"/>
-  <rect x="926" y="439" width="298" height="132" rx="10" fill="#faf0e1"/>
-  <g text-anchor="middle">
-    <text x="324" y="495" class="big" style="fill:#09695a">72 项共同确定</text>
-    <text x="324" y="539">38 项阳性，34 项阴性，判断一致</text>
-    <text x="759" y="495" class="big" style="fill:#24558a">4 项</text>
-    <text x="759" y="539">仅本工具确定</text>
-    <text x="1075" y="495" class="big" style="fill:#865015">4 项</text>
-    <text x="1075" y="539">仅 JPF 确定</text>
-  </g>
-  <text class="sub" x="56" y="633">二元对照把等待环和全局阻塞都计为阳性。阴性表示在各自搜索范围内未发现死锁。</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="660" viewBox="0 0 1280 660" role="img" aria-labelledby="title desc">
+  <title id="title">三个工具在相同的 146 个公开入口上的结果</title>
+  <desc id="desc">按报告死锁、未发现死锁、未知的顺序，本工具为 41、62、43，JPF 为 49、65、32。iGoodlock 有候选 36 项，无候选 86 项，未完成 24 项。</desc>
+  <style>
+    text{font:23px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#173649}
+    .title{font-weight:700;font-size:34px}.label{font-weight:700}
+    .number{font-weight:700;font-size:28px;text-anchor:middle;fill:white}
+    .unknown{fill:#173649}.sub{fill:#506475;font-size:21px}
+  </style>
+  <rect width="1280" height="660" fill="white"/>
+  <text class="title" x="55" y="64">三种工具都测了同一批 146 个公开入口</text>
+  <text class="sub" x="55" y="110">每个入口限时 30 秒。每段的长度表示入口数，三行都保留未知和未完成项。</text>
+  <rect x="196" y="155" width="23" height="23" fill="#255eaa"/>
+  <text x="232" y="176">死锁或有候选</text>
+  <rect x="539" y="155" width="23" height="23" fill="#087266"/>
+  <text x="575" y="176">未发现或无候选</text>
+  <rect x="924" y="155" width="23" height="23" fill="#cbd9e3"/>
+  <text x="960" y="176">未知或未完成</text>
+  <text x="55" y="263" class="label">本工具</text>
+  <rect x="196" y="218" width="287" height="72" fill="#255eaa"/>
+  <text class="number" x="339.5" y="264">41</text>
+  <rect x="483" y="218" width="434" height="72" fill="#087266"/>
+  <text class="number" x="700" y="264">62</text>
+  <rect x="917" y="218" width="301" height="72" fill="#cbd9e3"/>
+  <text class="number unknown" x="1067.5" y="264">43</text>
+  <text x="55" y="375" class="label">JPF</text>
+  <rect x="196" y="330" width="343" height="72" fill="#255eaa"/>
+  <text class="number" x="367.5" y="376">49</text>
+  <rect x="539" y="330" width="455" height="72" fill="#087266"/>
+  <text class="number" x="766.5" y="376">65</text>
+  <rect x="994" y="330" width="224" height="72" fill="#cbd9e3"/>
+  <text class="number unknown" x="1106" y="376">32</text>
+  <text x="55" y="487" class="label">iGoodlock</text>
+  <rect x="196" y="442" width="252" height="72" fill="#255eaa"/>
+  <text class="number" x="322" y="488">36</text>
+  <rect x="448" y="442" width="602" height="72" fill="#087266"/>
+  <text class="number" x="749" y="488">86</text>
+  <rect x="1050" y="442" width="168" height="72" fill="#cbd9e3"/>
+  <text class="number unknown" x="1134" y="488">24</text>
+  <path d="M55 550H1218" stroke="#c5d1da" stroke-width="2"/>
+  <text x="55" y="596">本工具给出 103 项明确结论，JPF 给出 114 项。双方都能判定的 97 项中有 96 项一致。</text>
+  <text class="sub" x="55" y="635">iGoodlock 在第一条执行轨迹上寻找锁序环，122 项完成了候选搜索。其他调度仍可能产生死锁。</text>
 </svg>

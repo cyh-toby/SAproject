@@ -2,7 +2,7 @@
 
 主线程持有 `gate`，等待子线程退出。子线程读到 `ready == true` 才会申请 `gate`。**给定 Java 源码，怎样找出一组能让它们互相等待的输入？**
 
-[逐步推导](architecture.md) · [实验与对照](experiments.md) · [项目架构](../../架构.md) · [现场演示](demo.py)
+[逐步推导](architecture.md) · [实验与对照](experiments.md) · [项目报告](../../Report.md) · [现场演示](demo.py)
 
 ## 演讲顺序
 
